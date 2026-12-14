@@ -1,0 +1,61 @@
+name: TradeScope Pro 24/7 Telegram Monitor
+
+on:
+  schedule:
+    # Public repo: unlimited free minutes -> */5 * * * * (every 5 minutes)
+    # Private repo: change to '*/30 * * * *' to stay under 2,000 free min/month
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_telegram:
+        description: "Send a Telegram connection test message instead of normal scan"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tradescope-live-monitor
+  cancel-in-progress: false
+
+jobs:
+  scan-and-alert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Test Telegram connection
+        if: ${{ inputs.test_telegram == true }}
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python3 live_telegram_monitor.py --test-telegram
+
+      - name: Run AlphaPulse 3TF v7.0 live scan
+        if: ${{ inputs.test_telegram != true }}
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python3 live_telegram_monitor.py --once
+
+      - name: Save forward journal & challenge state
+        if: ${{ inputs.test_telegram != true }}
+        run: |
+          git config user.name "tradescope-bot"
+          git config user.email "tradescope-bot@users.noreply.github.com"
+          git add forward_20_trade_challenge.json forward_20_trade_journal.csv forward_5day_journal.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update forward 20-trade state [skip ci]"
+            git pull --rebase origin "${{ github.ref_name }}" || true
+            git push
+          else
+            echo "No state changes to commit."
+          fi
