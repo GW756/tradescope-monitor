@@ -5,16 +5,16 @@
 - **Win Rate:** `0.0%` | **Profit Factor:** `0.00` | **Net R:** `+0.00R`
 
 ## 1. What Is Happening Today
-The market is currently trapped in a heavy low-volatility regime with both BTC and ETH showing neutral 4h consolidation. Institutional participation is absent as evidenced by the sub-11 ADX readings across all major timeframes.
+The market is currently trapped in a low-volatility range with no clear directional momentum. Both BTC and ETH are showing extreme trend exhaustion on the higher timeframes.
 
 ## 2. Why Not Happening / Exact Reasons
-- 4h ADX is critically low at ~10.5, failing the minimum trend threshold of 20 required to filter out range-bound chop.
-- Squeeze ages on the 4h and 15m timeframes are extremely stale (76-159), while 30m volume remains below the 1.05x threshold.
+- 4h ADX levels are critically low (BTC 10.6, ETH 9.7), failing the minimum trend strength requirement of 20.
+- Squeeze ages are invalid for entry, with BTC 4h at 77 (too stale) and ETH 30m at 1 (too fresh).
 
 ## 3. How to Solve / What We Wait For
-- Wait for a 4h ADX expansion above 20 to confirm the market has transitioned from a range into a trending environment.
-- Monitor for a fresh squeeze reset (age 2-10) on the 30m timeframe accompanied by a volume spike > 1.1x for entry validation.
+- Wait for a volatility expansion where Vol_x exceeds 1.05 alongside an ADX surge above 20.
+- Identify a fresh squeeze trigger on the 30m or 15m charts that aligns with a 4h regime shift.
 
 ## 4. How to Improve
-- Maintain strict capital preservation during these 'no-trade' zones to avoid the equity drawdown typical of retail over-trading.
-- Audit the 4h regime daily to ensure the bot only engages when the volatility-to-volume ratio favors a high-probability breakout.
+- Exercise patience and avoid over-trading in neutral regimes to protect the $100 starting capital.
+- Refine the Squeeze Age filter to strictly target the 2-10 bar window for optimal breakout momentum.
