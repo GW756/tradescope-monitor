@@ -1,0 +1,584 @@
+"""
+TradeScope Pro — Live AlphaPulse 3TF Reload (v7.0) Telegram Monitor & 20-Trade Forward Challenge
+Starts forward paper tracking from 2026-12-11 with $100 Demo Wallet, 2% risk ($2/trade), 1:1000 cap,
+5-day checkpoint review, CSV + Markdown journal export, and optional live Telegram alerts.
+
+Usage:
+  1. Single live check + Day-0 snapshot (ideal for cPanel Cron every 5 min):
+     python3 live_telegram_monitor.py --once
+  2. Test Telegram bot connection right away:
+     python3 live_telegram_monitor.py --test-telegram
+  3. Continuous polling (for VPS / local PC):
+     set TG_BOT_TOKEN=YOUR_BOT_TOKEN
+     set TG_CHAT_ID=YOUR_CHAT_ID
+     python3 live_telegram_monitor.py --loop --interval 180
+"""
+
+import argparse
+import csv
+import json
+import math
+import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import deque
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_PATH = os.path.join(BASE_DIR, "forward_20_trade_challenge.json")
+CSV_PATH = os.path.join(BASE_DIR, "forward_20_trade_journal.csv")
+JOURNAL_MD_PATH = os.path.join(BASE_DIR, "forward_5day_journal.md")
+TG_CONFIG_PATH = os.path.join(BASE_DIR, "telegram_config.json")
+
+
+def fetch_coinbase_klines(symbol, interval, limit=350):
+    """Fallback for US-hosted cPanel servers where Binance returns HTTP 451 geo-block."""
+    product = "BTC-USD" if symbol.startswith("BTC") else "ETH-USD"
+    gran = 900 if interval in ("15m", "30m") else 3600
+    tf_ms = 900000 if interval == "15m" else (1800000 if interval == "30m" else 14400000)
+    needed_src = limit * (1 if interval == "15m" else (2 if interval == "30m" else 4))
+    pages = max(2, min(6, math.ceil(needed_src / 300)))
+    now_s = int(time.time())
+    rows = []
+    for p in range(pages):
+        end_s = now_s - p * 300 * gran
+        start_s = end_s - 300 * gran
+        url = f"https://api.exchange.coinbase.com/products/{product}/candles?granularity={gran}&start={start_s}&end={end_s}"
+        req = urllib.request.Request(url, headers={"User-Agent": "TradeScopeProMonitor/1.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        if isinstance(raw, list):
+            for c in raw:
+                rows.append([int(c[0]) * 1000, float(c[3]), float(c[2]), float(c[1]), float(c[4]), float(c[5])])
+    dedup = {r[0]: r for r in rows}
+    src = [dedup[k] for k in sorted(dedup.keys())]
+    if gran * 1000 == tf_ms:
+        return src[-limit:]
+    buckets = {}
+    for b in src:
+        bt = (b[0] // tf_ms) * tf_ms
+        if bt not in buckets:
+            buckets[bt] = [bt, b[1], b[2], b[3], b[4], b[5]]
+        else:
+            buckets[bt][2] = max(buckets[bt][2], b[2])
+            buckets[bt][3] = min(buckets[bt][3], b[3])
+            buckets[bt][4] = b[4]
+            buckets[bt][5] += b[5]
+    return [buckets[k] for k in sorted(buckets.keys())][-limit:]
+
+
+def fetch_klines(symbol, interval, limit=400):
+    for base in ("https://api.binance.com/api/v3/klines", "https://data-api.binance.vision/api/v3/klines"):
+        try:
+            url = f"{base}?symbol={symbol}&interval={interval}&limit={limit}"
+            req = urllib.request.Request(url, headers={"User-Agent": "TradeScopeProMonitor/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            if isinstance(raw, list) and len(raw) > 60:
+                return [[int(k[0]), float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])] for k in raw]
+        except Exception:
+            continue
+    try:
+        cb = fetch_coinbase_klines(symbol, interval, limit)
+        if len(cb) > 60:
+            return cb
+    except Exception:
+        pass
+    raise RuntimeError(f"Unable to fetch Binance or Coinbase klines for {symbol} {interval}")
+
+
+def compute_indicators(bars):
+    n = len(bars)
+    c = [b[4] for b in bars]
+    h = [b[2] for b in bars]
+    l = [b[3] for b in bars]
+    v = [b[5] for b in bars]
+
+    def sma(arr, p):
+        out = [None] * n
+        s = 0.0
+        for i, x in enumerate(arr):
+            s += x
+            if i >= p:
+                s -= arr[i - p]
+            if i >= p - 1:
+                out[i] = s / p
+        return out
+
+    def ema(arr, p):
+        out = [None] * n
+        if n < p:
+            return out
+        alpha = 2.0 / (p + 1.0)
+        prev = sum(arr[:p]) / p
+        out[p - 1] = prev
+        for i in range(p, n):
+            prev = alpha * arr[i] + (1.0 - alpha) * prev
+            out[i] = prev
+        return out
+
+    def rma(arr, p):
+        out = [None] * n
+        if n < p:
+            return out
+        alpha = 1.0 / p
+        prev = sum(arr[:p]) / p
+        out[p - 1] = prev
+        for i in range(p, n):
+            prev = alpha * arr[i] + (1.0 - alpha) * prev
+            out[i] = prev
+        return out
+
+    tr = [0.0] * n
+    up_dm = [0.0] * n
+    dn_dm = [0.0] * n
+    up_rsi = [0.0] * n
+    dn_rsi = [0.0] * n
+    for i in range(n):
+        if i == 0:
+            tr[0] = h[0] - l[0]
+        else:
+            pc = c[i - 1]
+            tr[i] = max(h[i] - l[i], abs(h[i] - pc), abs(l[i] - pc))
+            um, dm_v = h[i] - h[i - 1], l[i - 1] - l[i]
+            up_dm[i] = um if (um > dm_v and um > 0) else 0.0
+            dn_dm[i] = dm_v if (dm_v > um and dm_v > 0) else 0.0
+            chg = c[i] - pc
+            up_rsi[i] = chg if chg > 0 else 0.0
+            dn_rsi[i] = -chg if chg < 0 else 0.0
+
+    atr14 = rma(tr, 14)
+    atr50 = rma(tr, 50)
+    sp = rma(up_dm, 14)
+    sm = rma(dn_dm, 14)
+    dx = [0.0] * n
+    for i in range(n):
+        if atr14[i] and atr14[i] > 0 and sp[i] is not None and sm[i] is not None:
+            dp = 100.0 * sp[i] / atr14[i]
+            dm = 100.0 * sm[i] / atr14[i]
+            dx[i] = 100.0 * abs(dp - dm) / (dp + dm) if (dp + dm) > 0 else 0.0
+    adx14 = rma(dx, 14)
+
+    au = rma(up_rsi, 14)
+    ad = rma(dn_rsi, 14)
+    rsi14 = [None] * n
+    for i in range(n):
+        if au[i] is not None and ad[i] is not None:
+            rsi14[i] = 100.0 if ad[i] == 0 else (0.0 if au[i] == 0 else 100.0 - 100.0 / (1.0 + au[i] / ad[i]))
+
+    e8 = ema(c, 8)
+    e20 = ema(c, 20)
+    e21 = ema(c, 21)
+    e55 = ema(c, 55)
+    e200 = ema(c, 200)
+    vol_sma20 = sma(v, 20)
+
+    in_sq = [False] * n
+    s1 = s2 = 0.0
+    for i, x in enumerate(c):
+        s1 += x
+        s2 += x * x
+        if i >= 20:
+            oc = c[i - 20]
+            s1 -= oc
+            s2 -= oc * oc
+        if i >= 19 and e20[i] is not None and atr14[i] is not None:
+            mean = s1 / 20.0
+            std = math.sqrt(max(0.0, s2 / 20.0 - mean * mean))
+            in_sq[i] = (mean + 2.0 * std) < (e20[i] + 1.5 * atr14[i]) and (mean - 2.0 * std) > (e20[i] - 1.5 * atr14[i])
+
+    return {
+        "c": c, "h": h, "l": l, "v": v, "atr14": atr14, "atr50": atr50, "adx14": adx14,
+        "rsi14": rsi14, "e8": e8, "e21": e21, "e55": e55, "e200": e200, "vsma": vol_sma20, "in_sq": in_sq
+    }
+
+
+def eval_alphapulse_latest(bars, ind, h4_bars, h4_ind, m30_bars, m30_ind, tf, idx=None):
+    """Evaluate strictly confirmed bar (default -2) for AlphaPulse 3TF Reload (v7.0)."""
+    n = len(bars)
+    i = (n - 2) if idx is None else idx
+    if i < 65 or i >= n - 1:
+        return None, {"status": "WARMUP"}
+
+    tf_ms = 900000 if tf == "15m" else (1800000 if tf == "30m" else 14400000)
+    close_ms = bars[i][0] + tf_ms
+
+    # Causal HTF alignment: use last confirmed HTF bar closed at or before bars[i] close
+    h4_idx = -1
+    for j in range(len(h4_bars) - 1):
+        if h4_bars[j][0] + 14400000 <= close_ms:
+            h4_idx = j
+    m30_idx = -1
+    for j in range(len(m30_bars) - 1):
+        if m30_bars[j][0] + 1800000 <= close_ms:
+            m30_idx = j
+
+    if (
+        h4_idx < 60
+        or h4_ind["e21"][h4_idx] is None
+        or h4_ind["e55"][h4_idx] is None
+        or h4_ind["e21"][h4_idx - 3] is None
+        or (tf == "15m" and (m30_idx < 55 or m30_ind["e8"][m30_idx] is None or m30_ind["e21"][m30_idx] is None or m30_ind["e55"][m30_idx] is None))
+    ):
+        return None, {"status": "HTF_WARMUP"}
+
+    h4_bull = h4_ind["e21"][h4_idx] > h4_ind["e55"][h4_idx] and h4_ind["e21"][h4_idx] > h4_ind["e21"][h4_idx - 3] and h4_bars[h4_idx][4] > h4_ind["e55"][h4_idx] and (h4_ind["adx14"][h4_idx] or 0) >= 20 and (h4_ind["rsi14"][h4_idx] or 50) < 70
+    h4_bear = h4_ind["e21"][h4_idx] < h4_ind["e55"][h4_idx] and h4_ind["e21"][h4_idx] < h4_ind["e21"][h4_idx - 3] and h4_bars[h4_idx][4] < h4_ind["e55"][h4_idx] and (h4_ind["adx14"][h4_idx] or 0) >= 20 and (h4_ind["rsi14"][h4_idx] or 50) > 30
+    m30_bull = True if tf != "15m" else (m30_ind["e8"][m30_idx] > m30_ind["e21"][m30_idx] and m30_bars[m30_idx][4] > m30_ind["e55"][m30_idx])
+    m30_bear = True if tf != "15m" else (m30_ind["e8"][m30_idx] < m30_ind["e21"][m30_idx] and m30_bars[m30_idx][4] < m30_ind["e55"][m30_idx])
+
+    # Squeeze expansion history
+    exp_bar, exp_side = -999, 0
+    for k in range(20, i + 1):
+        sq_c = sum(1 for x in range(k - 8, k) if x >= 0 and ind["in_sq"][x])
+        vr = ind["v"][k] / ind["vsma"][k] if ind["vsma"][k] else 1.0
+        if sq_c >= 5 and vr >= 1.20:
+            hi6 = max(bars[x][2] for x in range(k - 6, k))
+            lo6 = min(bars[x][3] for x in range(k - 6, k))
+            if bars[k][4] > hi6 and bars[k][4] > bars[k][1]:
+                exp_bar, exp_side = k, 1
+            elif bars[k][4] < lo6 and bars[k][4] < bars[k][1]:
+                exp_bar, exp_side = k, -1
+
+    ts, o, h, l, c, v = bars[i]
+    a, a50, ax, r, vma = ind["atr14"][i], ind["atr50"][i], ind["adx14"][i], ind["rsi14"][i], ind["vsma"][i]
+    e8, e21, e55, e200 = ind["e8"][i], ind["e21"][i], ind["e55"][i], ind["e200"][i]
+    vr = (v / vma) if vma and vma > 0 else 1.0
+    age = i - exp_bar
+    rng = max(1e-9, h - l)
+    pos_c = (c - l) / rng
+    neg_c = (h - c) / rng
+    regime = "4h BULL" if h4_bull else "4h BEAR" if h4_bear else "4h NEUTRAL/RANGE"
+
+    diag = {
+        "price": c, "time": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
+        "regime": regime, "h4_adx": round(h4_ind["adx14"][h4_idx] or 0, 1),
+        "m30_bias": "BULL" if m30_bull else "BEAR" if m30_bear else "MIXED",
+        "sq_age": age if exp_side != 0 else None, "sq_side": "LONG" if exp_side == 1 else "SHORT" if exp_side == -1 else "NONE",
+        "rsi": round(r or 50, 1), "adx": round(ax or 0, 1), "vol_x": round(vr, 2)
+    }
+
+    if a is None or a50 is None or ax is None or r is None or e55 is None:
+        return None, diag
+    if rng > 2.5 * a or vr < 1.05 or ax < 18 or a < 0.90 * a50 or not (2 <= age <= 10):
+        return None, diag
+    if tf == "15m" and (a / c) < 0.0030:
+        return None, diag
+
+    prev_l, prev_h = bars[i - 1][3], bars[i - 1][2]
+    side = None
+    if (exp_side == 1 and h4_bull and m30_bull and (e200 is None or c > e200)
+            and e8 > e21 > e55 and l <= e8 and l < prev_l and c > o and c > e8 and pos_c >= 0.60 and 40 <= r <= 64):
+        side = "LONG"
+        risk = min(2.5 * a, max(1.70 * a, (c - l) + 0.60 * a))
+    elif (exp_side == -1 and h4_bear and m30_bear and (e200 is None or c < e200)
+          and e8 < e21 < e55 and h >= e8 and h > prev_h and c < o and c < e8 and neg_c >= 0.60 and 36 <= r <= 60):
+        side = "SHORT"
+        risk = min(2.5 * a, max(1.70 * a, (h - c) + 0.60 * a))
+
+    if not side:
+        return None, diag
+
+    sig = {
+        "time_ms": ts,
+        "time_iso": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
+        "side": side,
+        "entry": round(c, 2),
+        "risk": risk,
+        "sl": round(c - risk if side == "LONG" else c + risk, 2),
+        "t1_tp": round(c + 0.55 * risk if side == "LONG" else c - 0.55 * risk, 2),
+        "t1_cushion_sl": round(c - 0.10 * risk if side == "LONG" else c + 0.10 * risk, 2),
+        "be_trig": round(c + 1.50 * risk if side == "LONG" else c - 1.50 * risk, 2),
+        "be_stop": round(c + 0.25 * risk if side == "LONG" else c - 0.25 * risk, 2),
+        "tp": round(c + 4.00 * risk if side == "LONG" else c - 4.00 * risk, 2),
+    }
+    return sig, diag
+
+
+def send_telegram(token, chat_id, text):
+    if not token or not chat_id:
+        return False, "No Telegram credentials set"
+    url = f"https://api.telegram.org/bot{urllib.parse.quote(token, safe=':')}/sendMessage"
+    for parse_mode in ("Markdown", None):
+        body = {"chat_id": str(chat_id), "text": text}
+        if parse_mode:
+            body["parse_mode"] = parse_mode
+        payload = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status == 200, f"HTTP {resp.status}"
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+            if parse_mode == "Markdown" and exc.code == 400 and "parse entities" in err_body.lower():
+                continue
+            return False, f"HTTP {exc.code}: {err_body or exc.reason}"
+        except Exception as exc:
+            return False, str(exc)
+    return False, "Unknown Telegram error"
+
+
+def load_tg_creds():
+    tok = os.environ.get("TG_BOT_TOKEN", "").strip()
+    cid = os.environ.get("TG_CHAT_ID", "").strip()
+    if (not tok or not cid) and os.path.exists(TG_CONFIG_PATH):
+        with open(TG_CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+            tok = tok or cfg.get("bot_token", "").strip()
+            cid = cid or str(cfg.get("chat_id", "")).strip()
+    return tok, cid
+
+
+def load_or_init_state():
+    if os.path.exists(STATE_PATH):
+        with open(STATE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    now_iso = time.strftime("%Y-%m-%d", time.gmtime())
+    day5_iso = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5 * 86400))
+    end2m_iso = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 61 * 86400))
+    return {
+        "strategy": "AlphaPulse 3TF Reload (v7.0 Prop)",
+        "start_date": now_iso,
+        "five_day_review_date": day5_iso,
+        "two_month_end_date": end2m_iso,
+        "target_trades": 20,
+        "start_balance_usd": 100.0,
+        "equity_usd": 100.0,
+        "risk_pct": 2.0,
+        "max_leverage_cap": 1000,
+        "seen_signal_keys": [],
+        "open_trades": [],
+        "closed_trades": [],
+        "last_scan": {}
+    }
+
+
+def write_outputs(state):
+    with open(STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+
+    with open(CSV_PATH, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["trade_no", "opened_utc", "closed_utc", "symbol", "tf", "side", "entry", "sl", "t1_tp", "tp_4r", "status", "r_multiple", "pnl_usd", "equity_after"])
+        for idx, t in enumerate(state["closed_trades"], 1):
+            w.writerow([idx, t["time_iso"], t["closed_iso"], t["symbol"], t["tf"], t["side"], t["entry"], t["sl"], t["t1_tp"], t["tp"], t["status"], f"{t['r_mult']:.2f}", f"{t['pnl_usd']:.2f}", f"{t['equity_after']:.2f}"])
+
+    closed = state["closed_trades"]
+    wins = sum(1 for t in closed if t["r_mult"] > 0.05)
+    wr = (wins / len(closed) * 100.0) if closed else 0.0
+    gw = sum(t["r_mult"] for t in closed if t["r_mult"] > 0)
+    gl = sum(-t["r_mult"] for t in closed if t["r_mult"] < 0)
+    pf = (gw / gl) if gl > 1e-9 else (99.9 if gw > 0 else 0.0)
+    ret_pct = ((state["equity_usd"] - state["start_balance_usd"]) / state["start_balance_usd"]) * 100.0
+
+    lines = [
+        f"# Forward 20-Trade Challenge & 5-Day Journal (`{state['start_date']}` → `{state['two_month_end_date']}`)",
+        "",
+        f"- **Active Strategy**: `{state['strategy']}`",
+        f"- **Start Balance**: `${state['start_balance_usd']:.2f}` | **Current Demo Equity**: `${state['equity_usd']:.2f}` (`{ret_pct:+.2f}%`)",
+        f"- **Risk Rules**: `{state['risk_pct']}%` per trade (`${state['equity_usd'] * state['risk_pct'] / 100:.2f}` risk) | Broker Max Leverage Cap `1:{state['max_leverage_cap']}`",
+        f"- **5-Day Checkpoint Date**: `{state['five_day_review_date']}` | **Challenge Progress**: `{len(closed)} / {state['target_trades']}` closed trades (`{len(state['open_trades'])}` open)",
+        f"- **Performance So Far**: Win Rate `{wr:.1f}%` | Profit Factor `{pf:.2f}`",
+        "",
+        "## Live Market Scanner Status (Latest Check)",
+        "",
+        "| Market | Price | 4h Macro Regime | 30m Bias | RSI(14) | ADX(14) | Vol Ratio | Squeeze Reload Window |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for k, d in sorted(state.get("last_scan", {}).items()):
+        sq = f"{d['sq_side']} (bar +{d['sq_age']})" if d.get("sq_age") is not None else "No recent breakout"
+        lines.append(f"| {k} | `${d['price']:,.2f}` | {d['regime']} (ADX {d['h4_adx']}) | {d['m30_bias']} | {d['rsi']} | {d['adx']} | {d['vol_x']}x | {sq} |")
+
+    lines.extend(["", "## Closed Trade Journal", ""])
+    if not closed:
+        lines.append("_No closed forward trades yet (challenge just started today). Open signals appear automatically as triggers confirm._")
+    else:
+        lines.append("| # | Symbol / TF | Side | Entry | Outcome | R-Result | P&L ($) | Equity |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        for idx, t in enumerate(closed, 1):
+            lines.append(f"| {idx} | {t['symbol']} {t['tf']} | {t['side']} | {t['entry']} | {t['status']} | {t['r_mult']:+.2f}R | {t['pnl_usd']:+.2f} | ${t['equity_after']:.2f} |")
+
+    with open(JOURNAL_MD_PATH, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def run_once():
+    state = load_or_init_state()
+    tok, cid = load_tg_creds()
+    tg_notes = []
+
+    for sym in ("BTCUSDT", "ETHUSDT"):
+        h4_bars = fetch_klines(sym, "4h", 350)
+        h4_ind = compute_indicators(h4_bars)
+        m30_bars = fetch_klines(sym, "30m", 350)
+        m30_ind = compute_indicators(m30_bars)
+        m15_bars = fetch_klines(sym, "15m", 350)
+        m15_ind = compute_indicators(m15_bars)
+
+        tf_map = {"4h": (h4_bars, h4_ind), "30m": (m30_bars, m30_ind), "15m": (m15_bars, m15_ind)}
+
+        # Update open paper trades chronologically across any newly confirmed bars
+        still_open = []
+        for t in state["open_trades"]:
+            if t["symbol"] != sym:
+                still_open.append(t)
+                continue
+            cur_bars = tf_map[t["tf"]][0]
+            last_bar_ms = t.get("last_bar_ms", t["time_ms"])
+            closed_status = None
+            r_mult = 0.0
+            for bar in cur_bars[:-1]:
+                if bar[0] <= last_bar_ms:
+                    continue
+                t["last_bar_ms"] = bar[0]
+                _, o, hi, lo, cl, _ = bar
+                if t["side"] == "LONG":
+                    if lo <= t["active_sl"]:
+                        rem_r = (t["active_sl"] - t["entry"]) / t["risk"]
+                        r_mult = (0.65 * 0.55 + 0.35 * rem_r) if t["t1_hit"] else rem_r
+                        closed_status = "WIN" if r_mult > 0.05 else ("BE" if r_mult >= 0 else "LOSS")
+                        break
+                    elif hi >= t["tp"]:
+                        r_mult = 0.65 * 0.55 + 0.35 * 4.0
+                        closed_status = "WIN"
+                        break
+                    else:
+                        if not t["t1_hit"] and hi >= t["t1_tp"]:
+                            t["t1_hit"] = True
+                            t["active_sl"] = max(t["active_sl"], t["t1_cushion_sl"])
+                            tg_notes.append(f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} LONG -> SL cushioned")
+                        if not t["be_hit"] and hi >= t["be_trig"]:
+                            t["be_hit"] = True
+                            t["active_sl"] = max(t["active_sl"], t["be_stop"])
+                else:
+                    if hi >= t["active_sl"]:
+                        rem_r = (t["entry"] - t["active_sl"]) / t["risk"]
+                        r_mult = (0.65 * 0.55 + 0.35 * rem_r) if t["t1_hit"] else rem_r
+                        closed_status = "WIN" if r_mult > 0.05 else ("BE" if r_mult >= 0 else "LOSS")
+                        break
+                    elif lo <= t["tp"]:
+                        r_mult = 0.65 * 0.55 + 0.35 * 4.0
+                        closed_status = "WIN"
+                        break
+                    else:
+                        if not t["t1_hit"] and lo <= t["t1_tp"]:
+                            t["t1_hit"] = True
+                            t["active_sl"] = min(t["active_sl"], t["t1_cushion_sl"])
+                            tg_notes.append(f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} SHORT -> SL cushioned")
+                        if not t["be_hit"] and lo <= t["be_trig"]:
+                            t["be_hit"] = True
+                            t["active_sl"] = min(t["active_sl"], t["be_stop"])
+
+            if closed_status:
+                pnl_usd = t["risk_usd"] * r_mult
+                state["equity_usd"] = max(0.0, state["equity_usd"] + pnl_usd)
+                t["status"] = closed_status
+                t["r_mult"] = r_mult
+                t["pnl_usd"] = pnl_usd
+                t["equity_after"] = state["equity_usd"]
+                t["closed_iso"] = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+                state["closed_trades"].append(t)
+                tg_notes.append(f"🏁 *Closed {closed_status}* {sym} {t['tf']} {t['side']} | {r_mult:+.2f}R (${pnl_usd:+.2f}) -> Wallet `${state['equity_usd']:.2f}`")
+            else:
+                still_open.append(t)
+        state["open_trades"] = still_open
+
+        now_ms = int(time.time() * 1000)
+        for tf in ("4h", "30m", "15m"):
+            bars, ind = tf_map[tf]
+            tf_ms = 900000 if tf == "15m" else (1800000 if tf == "30m" else 14400000)
+            check_indices = []
+            if len(bars) >= 3 and (now_ms - (bars[-3][0] + tf_ms)) <= 45 * 60 * 1000:
+                check_indices.append(len(bars) - 3)
+            if len(bars) >= 2:
+                check_indices.append(len(bars) - 2)
+
+            latest_diag = None
+            for idx in check_indices:
+                sig, diag = eval_alphapulse_latest(bars, ind, h4_bars, h4_ind, m30_bars, m30_ind, tf, idx=idx)
+                latest_diag = diag
+                if sig:
+                    key = f"{sym}:{tf}:{sig['time_ms']}:{sig['side']}"
+                    if key not in state["seen_signal_keys"]:
+                        state["seen_signal_keys"].append(key)
+                        risk_usd = state["equity_usd"] * (state["risk_pct"] / 100.0)
+                        stop_pct = sig["risk"] / sig["entry"]
+                        eff_lev = min(state["max_leverage_cap"], (state["risk_pct"] / 100.0) / max(1e-5, stop_pct))
+                        sig.update({
+                            "symbol": sym, "tf": tf, "active_sl": sig["sl"], "risk_usd": risk_usd,
+                            "eff_lev": eff_lev, "t1_hit": False, "be_hit": False, "last_bar_ms": sig["time_ms"]
+                        })
+                        state["open_trades"].append(sig)
+                        msg = (
+                            f"🚀 *AlphaPulse 3TF v7.0 LIVE TRIGGER*\n"
+                            f"*{sym}* (`{tf}`) · *{sig['side']}*\n"
+                            f"Entry: `{sig['entry']}` | SL: `{sig['sl']}`\n"
+                            f"T1 (65%): `{sig['t1_tp']}` (+0.55R) | TP (35%): `{sig['tp']}` (1:4.0R)\n"
+                            f"Wallet: `${state['equity_usd']:.2f}` · Risk `${risk_usd:.2f}` (`{eff_lev:.1f}x` Eff Lev / `1:{state['max_leverage_cap']}` Cap)"
+                        )
+                        tg_notes.append(msg)
+            if latest_diag is not None:
+                state["last_scan"][f"{sym} {tf}"] = latest_diag
+
+    for note in tg_notes:
+        ok, info = send_telegram(tok, cid, note)
+        print(f"[TG {'SENT' if ok else 'SKIP'}] {info}: {note.splitlines()[0]}")
+
+    write_outputs(state)
+    print(f"[OK] Scan complete @ {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())} | Wallet ${state['equity_usd']:.2f} | Open {len(state['open_trades'])} | Closed {len(state['closed_trades'])}/{state['target_trades']}")
+    for k, d in sorted(state["last_scan"].items()):
+        print(f"  {k:<12} | ${d['price']:>9,.2f} | {d['regime']:<16} | 30m:{d['m30_bias']:<5} | RSI:{d['rsi']:>4} | ADX:{d['adx']:>4} | Vol:{d['vol_x']}x | SqAge:{d['sq_age']} ({d['sq_side']})")
+
+
+def run_test_telegram():
+    tok, cid = load_tg_creds()
+    if not tok or not cid:
+        print(f"[ERR] Missing Telegram credentials. Set TG_BOT_TOKEN & TG_CHAT_ID or create {TG_CONFIG_PATH}")
+        return 1
+    btc_price = None
+    eth_price = None
+    try:
+        btc_price = fetch_klines("BTCUSDT", "15m", 65)[-1][4]
+        eth_price = fetch_klines("ETHUSDT", "15m", 65)[-1][4]
+    except Exception:
+        pass
+    price_line = (
+        f"Live Feed Check: BTC `${btc_price:,.2f}` | ETH `${eth_price:,.2f}`\n"
+        if btc_price is not None and eth_price is not None
+        else "Live Feed Check: Connected (test mode)\n"
+    )
+    msg = (
+        "✅ *TradeScope Pro Telegram Connected!*\n"
+        "Strategy: `AlphaPulse 3TF Reload (v7.0 Prop)`\n"
+        "Markets: `BTCUSDT` & `ETHUSDT` (`15m`, `30m`, `4h`)\n"
+        f"{price_line}"
+        "You will receive live trigger, T1 (+0.55R), and close alerts 24/7."
+    )
+    ok, info = send_telegram(tok, cid, msg)
+    print(f"[TG {'OK' if ok else 'FAIL'}] {info}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--once", action="store_true", help="Run a single live check and exit")
+    p.add_argument("--test-telegram", action="store_true", help="Send a Telegram connection test message and exit")
+    p.add_argument("--loop", action="store_true", help="Poll continuously on interval")
+    p.add_argument("--interval", type=int, default=180, help="Seconds between live checks (default 180s)")
+    args = p.parse_args()
+    if args.test_telegram:
+        raise SystemExit(run_test_telegram())
+    elif args.loop:
+        while True:
+            try:
+                run_once()
+            except Exception as e:
+                print(f"[WARN] {e}")
+            time.sleep(max(30, args.interval))
+    else:
+        run_once()
