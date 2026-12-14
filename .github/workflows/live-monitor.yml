@@ -12,6 +12,11 @@ on:
         required: false
         default: false
         type: boolean
+      self_audit:
+        description: "Run AI Self-Audit report and send it to Telegram"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -39,21 +44,30 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python3 live_telegram_monitor.py --test-telegram
 
-      - name: Run AlphaPulse 3TF v7.0 live scan
-        if: ${{ inputs.test_telegram != true }}
+      - name: Run AI Self-Audit
+        if: ${{ inputs.self_audit == true && inputs.test_telegram != true }}
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python3 live_telegram_monitor.py --self-audit
+
+      - name: Run AlphaPulse 3TF v7.0 live scan + AI Brain
+        if: ${{ inputs.test_telegram != true && inputs.self_audit != true }}
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python3 live_telegram_monitor.py --once
 
-      - name: Save forward journal & challenge state
+      - name: Save forward journal, AI audit & challenge state
         if: ${{ inputs.test_telegram != true }}
         run: |
           git config user.name "tradescope-bot"
           git config user.email "tradescope-bot@users.noreply.github.com"
-          git add forward_20_trade_challenge.json forward_20_trade_journal.csv forward_5day_journal.md
+          git add forward_20_trade_challenge.json forward_20_trade_journal.csv forward_5day_journal.md ai_self_audit_report.md
           if ! git diff --cached --quiet; then
-            git commit -m "chore: update forward 20-trade state [skip ci]"
+            git commit -m "chore: update forward 20-trade state & AI audit [skip ci]"
             git pull --rebase origin "${{ github.ref_name }}" || true
             git push
           else
