@@ -29,6 +29,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_PATH = os.path.join(BASE_DIR, "forward_20_trade_challenge.json")
 CSV_PATH = os.path.join(BASE_DIR, "forward_20_trade_journal.csv")
 JOURNAL_MD_PATH = os.path.join(BASE_DIR, "forward_5day_journal.md")
+AUDIT_MD_PATH = os.path.join(BASE_DIR, "ai_self_audit_report.md")
 TG_CONFIG_PATH = os.path.join(BASE_DIR, "telegram_config.json")
 
 
@@ -334,6 +335,213 @@ def load_tg_creds():
     return tok, cid
 
 
+def load_gemini_key():
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key and os.path.exists(TG_CONFIG_PATH):
+        try:
+            with open(TG_CONFIG_PATH, "r", encoding="utf-8") as f:
+                key = json.load(f).get("gemini_api_key", "").strip()
+        except Exception:
+            pass
+    return key
+
+
+def call_gemini_json(prompt, api_key):
+    if not api_key:
+        return None
+    for model in ("gemini-3.6-flash", "gemini-2.5-flash"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
+        body = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=18) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            txt = data["candidates"][0]["content"]["parts"][0]["text"]
+            return json.loads(txt)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 400):
+                continue
+            return None
+        except Exception:
+            return None
+    return None
+
+
+def ai_review_signal(sym, tf, sig, diag, state):
+    """Human-like AI Brain review for a live trigger (Gemini + deterministic fallback)."""
+    open_desc = [f"{t['symbol']} {t['tf']} {t['side']}" for t in state.get("open_trades", [])]
+    recent_closed = [
+        f"{t['symbol']} {t['tf']} {t['side']} -> {t['status']} ({t['r_mult']:+.2f}R)"
+        for t in state.get("closed_trades", [])[-6:]
+    ]
+    api_key = load_gemini_key()
+    if api_key:
+        prompt = (
+            "You are a 15-year senior institutional crypto trader reviewing an automated AlphaPulse 3TF Reload (v7.0) trade trigger. "
+            "Think like a disciplined human risk manager: check trend alignment, volume confirmation, squeeze freshness, "
+            "and whether correlated BTC/ETH trades are already open.\n"
+            f"Signal: {sym} {tf} {sig['side']} | Entry {sig['entry']} | SL {sig['sl']} | T1(+0.55R) {sig['t1_tp']} | TP(4R) {sig['tp']}\n"
+            f"Live Chart Diagnostics: {json.dumps(diag)}\n"
+            f"Currently Open Trades: {open_desc or 'None'}\n"
+            f"Recent Closed Trades: {recent_closed or 'None'}\n"
+            "Return strict JSON with keys: verdict ('APPROVE' or 'CAUTION' or 'SKIP'), "
+            "confidence (integer 1-10), why_good (1 short sentence), risk_watch (1 short sentence), improvement_tip (1 short sentence)."
+        )
+        res = call_gemini_json(prompt, api_key)
+        if isinstance(res, dict) and res.get("verdict"):
+            res["engine"] = "Gemini AI Brain"
+            return res
+
+    # Deterministic Quant Brain fallback when GEMINI_API_KEY is not set
+    score = 6
+    notes = []
+    risks = []
+    if (diag.get("h4_adx") or 0) >= 24:
+        score += 1
+        notes.append(f"strong 4h ADX {diag['h4_adx']}")
+    if (diag.get("vol_x") or 0) >= 1.30:
+        score += 1
+        notes.append(f"solid {diag['vol_x']}x volume")
+    if diag.get("sq_age") is not None and diag["sq_age"] <= 6:
+        score += 1
+        notes.append(f"fresh squeeze (+{diag['sq_age']} bars)")
+    correlated = [t for t in state.get("open_trades", []) if t["side"] == sig["side"]]
+    if correlated:
+        score -= 2
+        risks.append(f"correlated {correlated[0]['symbol']} {correlated[0]['tf']} {correlated[0]['side']} already open")
+    if (diag.get("vol_x") or 0) < 1.15:
+        risks.append("borderline volume expansion")
+    score = max(1, min(10, score))
+    verdict = "CAUTION" if correlated or score <= 6 else "APPROVE"
+    return {
+        "engine": "Quant Brain (Rule-Based)",
+        "verdict": verdict,
+        "confidence": score,
+        "why_good": ", ".join(notes) if notes else "3TF trend + squeeze sweep aligned",
+        "risk_watch": "; ".join(risks) if risks else "No correlated exposure; standard stop-loss risk only",
+        "improvement_tip": "Use 1% size if another BTC/ETH trade is already open" if correlated else "Take T1 (65%) at +0.55R and let 35% run"
+    }
+
+
+def generate_self_audit(state, send_tg=False):
+    """Run human-style self-audit on performance, mistakes, and market regime bottlenecks."""
+    closed = state.get("closed_trades", [])
+    open_t = state.get("open_trades", [])
+    scan = state.get("last_scan", {})
+    n = len(closed)
+    wins = sum(1 for t in closed if t["r_mult"] > 0.05)
+    losses = sum(1 for t in closed if t["r_mult"] < 0)
+    wr = (wins / n * 100.0) if n else 0.0
+    gw = sum(t["r_mult"] for t in closed if t["r_mult"] > 0)
+    gl = sum(-t["r_mult"] for t in closed if t["r_mult"] < 0)
+    pf = (gw / gl) if gl > 1e-9 else (99.9 if gw > 0 else 0.0)
+    net_r = sum(t["r_mult"] for t in closed)
+
+    # Breakdown by symbol+tf and root cause
+    by_bucket = {}
+    pre_t1_losses = 0
+    for t in closed:
+        bk = f"{t['symbol']} {t['tf']}"
+        by_bucket.setdefault(bk, {"n": 0, "w": 0, "r": 0.0})
+        by_bucket[bk]["n"] += 1
+        if t["r_mult"] > 0.05:
+            by_bucket[bk]["w"] += 1
+        by_bucket[bk]["r"] += t["r_mult"]
+        if t["r_mult"] < 0 and not t.get("t1_hit"):
+            pre_t1_losses += 1
+
+    # Diagnose why no trades fired recently (live market filter bottlenecks)
+    range_blocked = [k for k, d in scan.items() if "RANGE" in d.get("regime", "") or (d.get("h4_adx") or 0) < 20]
+    low_vol = [k for k, d in scan.items() if (d.get("vol_x") or 0) < 1.05]
+
+    api_key = load_gemini_key()
+    ai_audit = None
+    if api_key:
+        prompt = (
+            "You are a senior quantitative trading coach auditing our live AlphaPulse 3TF Reload (v7.0) bot. "
+            "Be brutally honest, plain-English, and actionable.\n"
+            f"Account: Start ${state['start_balance_usd']:.2f} -> Current ${state['equity_usd']:.2f} | Closed: {n}, Open: {len(open_t)}\n"
+            f"Stats: WinRate {wr:.1f}%, PF {pf:.2f}, Net {net_r:+.2f}R, Pre-T1 Losses: {pre_t1_losses}\n"
+            f"Bucket Breakdown: {json.dumps(by_bucket)}\n"
+            f"Closed Trades: {json.dumps(closed[-15:])}\n"
+            f"Live Market Scan Right Now: {json.dumps(scan)}\n"
+            "Return strict JSON with keys: "
+            "working_well (array of 2 short bullet strings), "
+            "went_wrong (array of 2 short bullet strings), "
+            "next_improvements (array of 3 concrete action strings)."
+        )
+        ai_audit = call_gemini_json(prompt, api_key)
+
+    engine_name = "Gemini AI Self-Audit" if ai_audit else "Quant Self-Audit (Rule-Based)"
+    if not ai_audit:
+        working = []
+        wrong = []
+        improve = []
+        if n == 0:
+            working.append(f"Capital 100% protected at ${state['equity_usd']:.2f} while 4h market is choppy ({len(range_blocked)}/6 scans in RANGE).")
+            working.append("No-trade filters are actively blocking low-volume chop and weak ADX traps.")
+            wrong.append(f"0 triggers so far because {len(range_blocked)}/6 feeds have 4h ADX < 20 and {len(low_vol)}/6 have Vol < 1.05x.")
+            wrong.append("High selectivity (~1-2 trades/month) means slow progress toward a 20-trade sample.")
+            improve.append("Add GEMINI_API_KEY in GitHub Secrets to unlock live Gemini AI trade grading & root-cause coaching.")
+            improve.append("Keep AlphaPulse v7.0 on BTC/ETH for high win rate, and wait for 4h ADX >= 20 expansion.")
+            improve.append("Avoid taking simultaneous BTC+ETH 15m/30m signals at full 2% each (split 1% + 1% to cap cluster risk).")
+        else:
+            working.append(f"Win Rate {wr:.1f}% with Profit Factor {pf:.2f} across {n} closed trades ({net_r:+.2f}R).")
+            best_bk = max(by_bucket.items(), key=lambda kv: kv[1]["r"])[0]
+            working.append(f"Top performer so far: {best_bk} ({by_bucket[best_bk]['r']:+.2f}R).")
+            wrong.append(f"{pre_t1_losses}/{losses} losses hit SL before reaching T1 (+0.55R) cushion." if losses else "No closed losses yet — keep monitoring slippage and fees.")
+            worst_bk = min(by_bucket.items(), key=lambda kv: kv[1]["r"])[0]
+            wrong.append(f"Weakest bucket: {worst_bk} ({by_bucket[worst_bk]['r']:+.2f}R).")
+            improve.append("Compare 15m vs 30m fills against real exchange slippage after 10+ trades.")
+            improve.append("Cap simultaneous correlated BTC+ETH trades to 1% risk each.")
+            improve.append("Review any loss where 4h ADX was borderline (20-22) or volume < 1.15x.")
+        ai_audit = {"working_well": working, "went_wrong": wrong, "next_improvements": improve}
+
+    today_iso = time.strftime("%Y-%m-%d", time.gmtime())
+    state["last_audit_date"] = today_iso
+
+    md_lines = [
+        f"# TradeScope Pro — AI Self-Audit Report ({today_iso})",
+        "",
+        f"- **Audit Engine:** `{engine_name}`",
+        f"- **Wallet:** `${state['equity_usd']:.2f}` (Start `${state['start_balance_usd']:.2f}`) | **Closed:** `{n}/{state['target_trades']}` | **Open:** `{len(open_t)}`",
+        f"- **Win Rate:** `{wr:.1f}%` | **Profit Factor:** `{pf:.2f}` | **Net R:** `{net_r:+.2f}R`",
+        "",
+        "## 1. What Is Working Well",
+        *[f"- {x}" for x in ai_audit.get("working_well", [])],
+        "",
+        "## 2. What Actually Went Wrong / Bottlenecks",
+        *[f"- {x}" for x in ai_audit.get("went_wrong", [])],
+        "",
+        "## 3. Concrete Improvements Next",
+        *[f"- {x}" for x in ai_audit.get("next_improvements", [])],
+        ""
+    ]
+    with open(AUDIT_MD_PATH, "w", encoding="utf-8") as f:
+        f.write("\n".join(md_lines))
+
+    tg_msg = (
+        f"🧠 *{engine_name}* (`{today_iso}`)\n"
+        f"Wallet: `${state['equity_usd']:.2f}` | Closed: `{n}/{state['target_trades']}` | WR: `{wr:.1f}%` | PF: `{pf:.2f}`\n\n"
+        f"✅ *Working:*\n" + "\n".join(f"• {x}" for x in ai_audit.get("working_well", [])[:2]) + "\n\n"
+        f"⚠️ *Issues / Bottlenecks:*\n" + "\n".join(f"• {x}" for x in ai_audit.get("went_wrong", [])[:2]) + "\n\n"
+        f"🛠 *Next Improvements:*\n" + "\n".join(f"• {x}" for x in ai_audit.get("next_improvements", [])[:3])
+    )
+    if send_tg:
+        tok, cid = load_tg_creds()
+        ok, info = send_telegram(tok, cid, tg_msg)
+        print(f"[AUDIT TG {'SENT' if ok else 'SKIP'}] {info}")
+    return tg_msg
+
+
 def load_or_init_state():
     if os.path.exists(STATE_PATH):
         with open(STATE_PATH, "r", encoding="utf-8") as f:
@@ -513,17 +721,36 @@ def run_once():
                             "symbol": sym, "tf": tf, "active_sl": sig["sl"], "risk_usd": risk_usd,
                             "eff_lev": eff_lev, "t1_hit": False, "be_hit": False, "last_bar_ms": sig["time_ms"]
                         })
+                        review = ai_review_signal(sym, tf, sig, diag, state)
+                        sig["ai_review"] = review
                         state["open_trades"].append(sig)
                         msg = (
                             f"🚀 *AlphaPulse 3TF v7.0 LIVE TRIGGER*\n"
                             f"*{sym}* (`{tf}`) · *{sig['side']}*\n"
                             f"Entry: `{sig['entry']}` | SL: `{sig['sl']}`\n"
                             f"T1 (65%): `{sig['t1_tp']}` (+0.55R) | TP (35%): `{sig['tp']}` (1:4.0R)\n"
-                            f"Wallet: `${state['equity_usd']:.2f}` · Risk `${risk_usd:.2f}` (`{eff_lev:.1f}x` Eff Lev / `1:{state['max_leverage_cap']}` Cap)"
+                            f"Wallet: `${state['equity_usd']:.2f}` · Risk `${risk_usd:.2f}` (`{eff_lev:.1f}x` Eff Lev / `1:{state['max_leverage_cap']}` Cap)\n"
+                            f"🧠 *{review['engine']}:* `{review['verdict']}` (`{review['confidence']}/10`)\n"
+                            f"• Edge: {review['why_good']}\n"
+                            f"• Watch: {review['risk_watch']}\n"
+                            f"• Tip: {review['improvement_tip']}"
                         )
                         tg_notes.append(msg)
             if latest_diag is not None:
                 state["last_scan"][f"{sym} {tf}"] = latest_diag
+
+    # Auto-run 5-day Self-Audit if 5+ days passed since last audit
+    last_audit = state.get("last_audit_date")
+    today_epoch = int(time.time() // 86400)
+    last_epoch = None
+    if last_audit:
+        try:
+            last_epoch = int(time.mktime(time.strptime(last_audit, "%Y-%m-%d")) // 86400)
+        except Exception:
+            last_epoch = None
+    if last_epoch is None or (today_epoch - last_epoch) >= 5:
+        audit_msg = generate_self_audit(state, send_tg=False)
+        tg_notes.append(audit_msg)
 
     for note in tg_notes:
         ok, info = send_telegram(tok, cid, note)
@@ -568,11 +795,17 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--once", action="store_true", help="Run a single live check and exit")
     p.add_argument("--test-telegram", action="store_true", help="Send a Telegram connection test message and exit")
+    p.add_argument("--self-audit", action="store_true", help="Run AI Self-Audit on performance & bottlenecks and send to Telegram")
     p.add_argument("--loop", action="store_true", help="Poll continuously on interval")
     p.add_argument("--interval", type=int, default=180, help="Seconds between live checks (default 180s)")
     args = p.parse_args()
     if args.test_telegram:
         raise SystemExit(run_test_telegram())
+    elif args.self_audit:
+        st = load_or_init_state()
+        msg = generate_self_audit(st, send_tg=True)
+        write_outputs(st)
+        print(msg)
     elif args.loop:
         while True:
             try:
