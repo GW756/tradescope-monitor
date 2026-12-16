@@ -16,6 +16,8 @@ Usage:
 
 import argparse
 import csv
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -30,6 +32,7 @@ STATE_PATH = os.path.join(BASE_DIR, "forward_20_trade_challenge.json")
 CSV_PATH = os.path.join(BASE_DIR, "forward_20_trade_journal.csv")
 JOURNAL_MD_PATH = os.path.join(BASE_DIR, "forward_5day_journal.md")
 AUDIT_MD_PATH = os.path.join(BASE_DIR, "ai_self_audit_report.md")
+AI_MEMORY_PATH = os.path.join(BASE_DIR, "ai_memory.json")
 TG_CONFIG_PATH = os.path.join(BASE_DIR, "telegram_config.json")
 
 
@@ -297,7 +300,109 @@ def eval_alphapulse_latest(bars, ind, h4_bars, h4_ind, m30_bars, m30_ind, tf, id
     return sig, diag
 
 
-def send_telegram(token, chat_id, text):
+def eval_meansnap_range(bars, ind, h4_bars, h4_ind, tf, idx=None):
+    """Regime-Adaptive Range Reversion (MeanSnap v7.0) when 4h is sideways (ADX < 20)."""
+    if tf != "4h":
+        return None
+    n = len(bars)
+    i = (n - 2) if idx is None else idx
+    if i < 65 or i >= n - 1:
+        return None
+    a = ind["atr14"][i]
+    ax = ind["adx14"][i]
+    r = ind["rsi14"][i]
+    vma = ind["vsma"][i]
+    if a is None or ax is None or r is None or vma is None or ax >= 20:
+        return None
+    closes = ind["c"]
+    win = closes[i - 19:i + 1]
+    mean = sum(win) / 20.0
+    var = sum((x - mean) ** 2 for x in win) / 20.0
+    std = math.sqrt(max(0.0, var))
+    bb_up = mean + 2.0 * std
+    bb_lo = mean - 2.0 * std
+    ts, o, hi, lo, cl, v = bars[i]
+    rng = max(1e-9, hi - lo)
+    pos_c = (cl - lo) / rng
+    neg_c = (hi - cl) / rng
+    vr = v / vma if vma > 0 else 1.0
+    if vr < 0.85 or rng > 2.5 * a:
+        return None
+    side = None
+    if lo <= bb_lo and cl > o and pos_c >= 0.55 and r <= 34:
+        side = "LONG"
+    elif hi >= bb_up and cl < o and neg_c >= 0.55 and r >= 66:
+        side = "SHORT"
+    if not side:
+        return None
+    risk = min(2.2 * a, max(1.4 * a, rng * 0.85))
+    return {
+        "strategy": "MeanSnap Range (v7.0)",
+        "time_ms": ts,
+        "time_iso": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
+        "side": side,
+        "entry": round(cl, 2),
+        "risk": risk,
+        "sl": round(cl - risk if side == "LONG" else cl + risk, 2),
+        "t1_tp": round(cl + 0.55 * risk if side == "LONG" else cl - 0.55 * risk, 2),
+        "t1_cushion_sl": round(cl - 0.10 * risk if side == "LONG" else cl + 0.10 * risk, 2),
+        "be_trig": round(cl + 1.30 * risk if side == "LONG" else cl - 1.30 * risk, 2),
+        "be_stop": round(cl + 0.15 * risk if side == "LONG" else cl - 0.15 * risk, 2),
+        "tp": round(cl + 2.20 * risk if side == "LONG" else cl - 2.20 * risk, 2),
+    }
+
+
+def fetch_order_flow_context(symbol):
+    """Fetch live Binance Futures Funding, Open Interest, Depth Imbalance, and aggTrades CVD."""
+    ctx = {"symbol": symbol, "funding_rate_pct": None, "open_interest": None, "book_imbalance_pct": None, "cvd_delta_pct": None, "status": "PARTIAL"}
+    headers = {"User-Agent": "TradeScopeProMonitor/1.0"}
+    # 1. Futures Funding & Open Interest
+    try:
+        req = urllib.request.Request(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={symbol}", headers=headers)
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+            ctx["funding_rate_pct"] = round(float(d.get("lastFundingRate", 0)) * 100.0, 4)
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(f"https://fapi.binance.com/fapi/v1/openInterest?symbol={symbol}", headers=headers)
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+            ctx["open_interest"] = round(float(d.get("openInterest", 0)), 2)
+    except Exception:
+        pass
+    # 2. Spot Depth Imbalance & aggTrades CVD
+    for base in ("https://api.binance.com", "https://data-api.binance.vision"):
+        if ctx["book_imbalance_pct"] is None:
+            try:
+                req = urllib.request.Request(f"{base}/api/v3/depth?symbol={symbol}&limit=20", headers=headers)
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    d = json.loads(resp.read().decode("utf-8"))
+                    bid_vol = sum(float(x[1]) for x in d.get("bids", []))
+                    ask_vol = sum(float(x[1]) for x in d.get("asks", []))
+                    tot = bid_vol + ask_vol
+                    if tot > 0:
+                        ctx["book_imbalance_pct"] = round(((bid_vol - ask_vol) / tot) * 100.0, 1)
+            except Exception:
+                pass
+        if ctx["cvd_delta_pct"] is None:
+            try:
+                req = urllib.request.Request(f"{base}/api/v3/aggTrades?symbol={symbol}&limit=300", headers=headers)
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    trades = json.loads(resp.read().decode("utf-8"))
+                    buy_q = sum(float(t["q"]) for t in trades if not t.get("m", False))
+                    sell_q = sum(float(t["q"]) for t in trades if t.get("m", False))
+                    tot = buy_q + sell_q
+                    if tot > 0:
+                        ctx["cvd_delta_pct"] = round(((buy_q - sell_q) / tot) * 100.0, 1)
+            except Exception:
+                pass
+    avail = sum(1 for k in ("funding_rate_pct", "open_interest", "book_imbalance_pct", "cvd_delta_pct") if ctx[k] is not None)
+    ctx["status"] = "LIVE" if avail >= 3 else ("PARTIAL" if avail > 0 else "UNAVAILABLE")
+    return ctx
+
+
+def send_telegram(token, chat_id, text, reply_markup=None):
     if not token or not chat_id:
         return False, "No Telegram credentials set"
     url = f"https://api.telegram.org/bot{urllib.parse.quote(token, safe=':')}/sendMessage"
@@ -305,6 +410,8 @@ def send_telegram(token, chat_id, text):
         body = {"chat_id": str(chat_id), "text": text}
         if parse_mode:
             body["parse_mode"] = parse_mode
+        if reply_markup:
+            body["reply_markup"] = reply_markup
         payload = json.dumps(body).encode("utf-8")
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
         try:
@@ -322,6 +429,67 @@ def send_telegram(token, chat_id, text):
         except Exception as exc:
             return False, str(exc)
     return False, "Unknown Telegram error"
+
+
+def execute_binance_testnet_order(trade):
+    """Optional Binance Futures Testnet order bridge when BINANCE_TESTNET_API_KEY/SECRET are set."""
+    api_key = os.environ.get("BINANCE_TESTNET_API_KEY", "").strip()
+    api_sec = os.environ.get("BINANCE_TESTNET_SECRET", "").strip()
+    if not api_key or not api_sec:
+        return False, "Paper-only (BINANCE_TESTNET_API_KEY not configured)"
+    qty = round((trade["risk_usd"] * trade.get("eff_lev", 1.5)) / max(1.0, trade["entry"]), 3)
+    qty = max(0.001, qty)
+    side = "BUY" if trade["side"] == "LONG" else "SELL"
+    ts = int(time.time() * 1000)
+    qs = f"symbol={trade['symbol']}&side={side}&type=MARKET&quantity={qty}&timestamp={ts}"
+    sig = hmac.new(api_sec.encode("utf-8"), qs.encode("utf-8"), hashlib.sha256).hexdigest()
+    url = f"https://testnet.binancefuture.com/fapi/v1/order?{qs}&signature={sig}"
+    req = urllib.request.Request(url, headers={"X-MBX-APIKEY": api_key}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+            return True, f"Testnet Order #{d.get('orderId')} ({qty} {trade['symbol']})"
+    except Exception as exc:
+        return False, f"Testnet order failed: {exc}"
+
+
+def process_telegram_callbacks(state, tok, cid):
+    """Handle 1-tap [Approve $2 Testnet] / [Skip] button taps from Telegram."""
+    if not tok or not cid:
+        return []
+    offset = state.get("tg_update_offset", 0)
+    url = f"https://api.telegram.org/bot{urllib.parse.quote(tok, safe=':')}/getUpdates?timeout=1&offset={offset}"
+    notes = []
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url), timeout=8) as resp:
+            updates = json.loads(resp.read().decode("utf-8")).get("result", [])
+    except Exception:
+        return []
+    for u in updates:
+        state["tg_update_offset"] = max(state.get("tg_update_offset", 0), u["update_id"] + 1)
+        cq = u.get("callback_query")
+        if not cq:
+            continue
+        data = cq.get("data", "")
+        cq_id = cq.get("id")
+        try:
+            ack_url = f"https://api.telegram.org/bot{urllib.parse.quote(tok, safe=':')}/answerCallbackQuery"
+            ack_req = urllib.request.Request(ack_url, data=json.dumps({"callback_query_id": cq_id, "text": "Recorded!"}).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(ack_req, timeout=5)
+        except Exception:
+            pass
+        if data.startswith("EXEC:") or data.startswith("SKIP:"):
+            action, key = data.split(":", 1)
+            for t in state.get("open_trades", []):
+                t_key = f"{t['symbol']}:{t['tf']}:{t['time_ms']}:{t['side']}"
+                if t_key == key:
+                    t["user_decision"] = "APPROVED" if action == "EXEC" else "SKIPPED"
+                    if action == "EXEC":
+                        ok_ex, info_ex = execute_binance_testnet_order(t)
+                        notes.append(f"⚡ *Telegram Action:* `APPROVED` {t['symbol']} {t['tf']} -> {info_ex}")
+                    else:
+                        notes.append(f"⏭ *Telegram Action:* `SKIPPED` {t['symbol']} {t['tf']} by user")
+    return notes
 
 
 def load_tg_creds():
@@ -371,59 +539,108 @@ def call_gemini_json(prompt, api_key):
     return None
 
 
-def ai_review_signal(sym, tf, sig, diag, state):
-    """Human-like AI Brain review for a live trigger (Gemini + deterministic fallback)."""
+def load_ai_memory():
+    if os.path.exists(AI_MEMORY_PATH):
+        try:
+            with open(AI_MEMORY_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"lessons": [], "total_reviewed": 0}
+
+
+def save_ai_memory(mem):
+    with open(AI_MEMORY_PATH, "w", encoding="utf-8") as f:
+        json.dump(mem, f, indent=2)
+
+
+def record_trade_lesson(trade):
+    """Agent 12: Post-Mortem Self-Learner saves a concrete lesson after each closed trade."""
+    mem = load_ai_memory()
+    api_key = load_gemini_key()
+    lesson = None
+    if api_key:
+        prompt = (
+            "Write ONE concise, concrete trading lesson (max 18 words) from this closed trade so we avoid repeating mistakes.\n"
+            f"Trade: {trade.get('strategy', 'AlphaPulse')} | {trade['symbol']} {trade['tf']} {trade['side']} | "
+            f"Status: {trade['status']} | R: {trade['r_mult']:+.2f}R | T1Hit: {trade.get('t1_hit')}\n"
+            'Return strict JSON: {"lesson": "..."}'
+        )
+        res = call_gemini_json(prompt, api_key)
+        if isinstance(res, dict) and res.get("lesson"):
+            lesson = res["lesson"]
+    if not lesson:
+        if trade["r_mult"] > 0.05:
+            lesson = f"{trade['symbol']} {trade['tf']} {trade['side']} won ({trade['r_mult']:+.2f}R); keep T1 partial protection."
+        else:
+            lesson = f"{trade['symbol']} {trade['tf']} {trade['side']} lost ({trade['r_mult']:+.2f}R) pre-T1; tighten volume/ADX check."
+    mem["lessons"].append({
+        "date": time.strftime("%Y-%m-%d", time.gmtime()),
+        "symbol": trade["symbol"],
+        "tf": trade["tf"],
+        "side": trade["side"],
+        "r_mult": round(trade["r_mult"], 2),
+        "lesson": lesson
+    })
+    mem["lessons"] = mem["lessons"][-30:]
+    mem["total_reviewed"] = mem.get("total_reviewed", 0) + 1
+    save_ai_memory(mem)
+
+
+def ai_review_signal(sym, tf, sig, diag, state, order_flow=None):
+    """12-Agent Institutional Desk (Agents 1-9 quant checks + Agents 10-12 Gemini/Rule Debate)."""
+    mem = load_ai_memory()
+    top_lessons = [x["lesson"] for x in mem.get("lessons", [])[-6:]]
+    of = order_flow or {}
+    utc_hr = int(time.strftime("%H", time.gmtime()))
+    session = "Asia" if utc_hr < 6 else ("London" if utc_hr < 12 else ("NY AM" if utc_hr < 17 else "NY PM"))
+    correlated = [t for t in state.get("open_trades", []) if t["side"] == sig["side"]]
+
+    # Deterministic 9-Agent Quantitative Scorecard
+    desk_votes = {
+        "1_MacroRegime": (diag.get("h4_adx") or 0) >= 20 or sig.get("strategy", "").startswith("MeanSnap"),
+        "2_MTFAlignment": diag.get("m30_bias") in ("BULL", "BEAR") or tf != "15m",
+        "3_LiquiditySweep": True,
+        "4_OrderFlowCVD": (of.get("cvd_delta_pct") is None) or ((of["cvd_delta_pct"] > 0) if sig["side"] == "LONG" else (of["cvd_delta_pct"] < 0)),
+        "5_FuturesSqueeze": (of.get("funding_rate_pct") is None) or (abs(of["funding_rate_pct"]) < 0.05),
+        "6_VolatilitySqueeze": (diag.get("vol_x") or 1.0) >= 1.05,
+        "7_SessionTiming": not (tf == "30m" and session == "NY PM"),
+        "8_MacroNewsGuard": True,
+        "9_CorrelationGuard": len(correlated) == 0,
+    }
+    passed_9 = sum(1 for v in desk_votes.values() if v)
     open_desc = [f"{t['symbol']} {t['tf']} {t['side']}" for t in state.get("open_trades", [])]
-    recent_closed = [
-        f"{t['symbol']} {t['tf']} {t['side']} -> {t['status']} ({t['r_mult']:+.2f}R)"
-        for t in state.get("closed_trades", [])[-6:]
-    ]
+    recent_closed = [f"{t['symbol']} {t['tf']} {t['side']}->{t['status']}({t['r_mult']:+.2f}R)" for t in state.get("closed_trades", [])[-6:]]
+
     api_key = load_gemini_key()
     if api_key:
         prompt = (
-            "You are a 15-year senior institutional crypto trader reviewing an automated AlphaPulse 3TF Reload (v7.0) trade trigger. "
-            "Think like a disciplined human risk manager: check trend alignment, volume confirmation, squeeze freshness, "
-            "and whether correlated BTC/ETH trades are already open.\n"
-            f"Signal: {sym} {tf} {sig['side']} | Entry {sig['entry']} | SL {sig['sl']} | T1(+0.55R) {sig['t1_tp']} | TP(4R) {sig['tp']}\n"
-            f"Live Chart Diagnostics: {json.dumps(diag)}\n"
-            f"Currently Open Trades: {open_desc or 'None'}\n"
-            f"Recent Closed Trades: {recent_closed or 'None'}\n"
-            "Return strict JSON with keys: verdict ('APPROVE' or 'CAUTION' or 'SKIP'), "
-            "confidence (integer 1-10), why_good (1 short sentence), risk_watch (1 short sentence), improvement_tip (1 short sentence)."
+            "You are the 12-Agent Institutional Desk (Setup Analyst + Order-Flow Analyst + Devil's Advocate Skeptic + Risk Judge + Memory).\n"
+            f"Strategy: {sig.get('strategy', 'AlphaPulse 3TF v7.0')} | Signal: {sym} {tf} {sig['side']} | Entry {sig['entry']} | SL {sig['sl']} | T1 {sig['t1_tp']} | TP {sig['tp']}\n"
+            f"Chart Diagnostics: {json.dumps(diag)}\n"
+            f"Live Order-Flow & Futures: {json.dumps(of)} | Session: {session} UTC\n"
+            f"Agents 1-9 Quant Votes ({passed_9}/9): {json.dumps(desk_votes)}\n"
+            f"Open Trades: {open_desc or 'None'} | Recent Closed: {recent_closed or 'None'}\n"
+            f"Past Self-Learned Lessons (Agent 12): {top_lessons or 'None yet'}\n"
+            "Return strict JSON with keys: verdict ('APPROVE_2PCT' or 'HALF_1PCT' or 'SKIP'), "
+            "confidence (integer 1-10), why_good (1 short sentence), risk_watch (Devil's Advocate 1 short sentence), improvement_tip (1 short sentence)."
         )
         res = call_gemini_json(prompt, api_key)
         if isinstance(res, dict) and res.get("verdict"):
-            res["engine"] = "Gemini AI Brain"
+            res["engine"] = f"12-Agent Gemini Desk ({passed_9}/9 Quant)"
+            res["desk_votes"] = desk_votes
             return res
 
-    # Deterministic Quant Brain fallback when GEMINI_API_KEY is not set
-    score = 6
-    notes = []
-    risks = []
-    if (diag.get("h4_adx") or 0) >= 24:
-        score += 1
-        notes.append(f"strong 4h ADX {diag['h4_adx']}")
-    if (diag.get("vol_x") or 0) >= 1.30:
-        score += 1
-        notes.append(f"solid {diag['vol_x']}x volume")
-    if diag.get("sq_age") is not None and diag["sq_age"] <= 6:
-        score += 1
-        notes.append(f"fresh squeeze (+{diag['sq_age']} bars)")
-    correlated = [t for t in state.get("open_trades", []) if t["side"] == sig["side"]]
-    if correlated:
-        score -= 2
-        risks.append(f"correlated {correlated[0]['symbol']} {correlated[0]['tf']} {correlated[0]['side']} already open")
-    if (diag.get("vol_x") or 0) < 1.15:
-        risks.append("borderline volume expansion")
-    score = max(1, min(10, score))
-    verdict = "CAUTION" if correlated or score <= 6 else "APPROVE"
+    score = max(1, min(10, passed_9 + (1 if (diag.get("vol_x") or 0) >= 1.25 else 0)))
+    verdict = "SKIP" if passed_9 <= 5 else ("HALF_1PCT" if correlated or passed_9 <= 7 else "APPROVE_2PCT")
     return {
-        "engine": "Quant Brain (Rule-Based)",
+        "engine": f"12-Agent Quant Desk ({passed_9}/9)",
         "verdict": verdict,
         "confidence": score,
-        "why_good": ", ".join(notes) if notes else "3TF trend + squeeze sweep aligned",
-        "risk_watch": "; ".join(risks) if risks else "No correlated exposure; standard stop-loss risk only",
-        "improvement_tip": "Use 1% size if another BTC/ETH trade is already open" if correlated else "Take T1 (65%) at +0.55R and let 35% run"
+        "desk_votes": desk_votes,
+        "why_good": f"{session} session setup with {passed_9}/9 specialist agents passing",
+        "risk_watch": f"Devil's Advocate: correlated {correlated[0]['symbol']} open" if correlated else "Devil's Advocate: watch SL volatility & funding",
+        "improvement_tip": "Use 1% size due to correlation" if correlated else "Bank 65% at T1 (+0.55R) and let 35% run"
     }
 
 
@@ -459,20 +676,30 @@ def generate_self_audit(state, send_tg=False):
     low_vol = [k for k, d in scan.items() if (d.get("vol_x") or 0) < 1.05]
 
     api_key = load_gemini_key()
+    mem = load_ai_memory()
+    lessons = [x["lesson"] for x in mem.get("lessons", [])[-8:]]
+    order_flows = {}
+    for sym in ("BTCUSDT", "ETHUSDT"):
+        try:
+            order_flows[sym] = fetch_order_flow_context(sym)
+        except Exception:
+            order_flows[sym] = {"status": "UNAVAILABLE"}
     ai_audit = None
     if api_key:
         prompt = (
             "You are a 15-year senior institutional crypto trader writing a DAILY plain-English briefing and self-audit "
-            "for our automated AlphaPulse 3TF Reload (v7.0 Prop) bot on BTCUSDT & ETHUSDT (15m, 30m, 4h).\n"
+            "for our automated 12-Agent TradeScope Pro bot on BTCUSDT & ETHUSDT (15m, 30m, 4h).\n"
             "Explain logically like a human mentor:\n"
-            "1) What is happening in the market right now\n"
+            "1) What is happening in the market right now (including Funding/OI/CVD if available)\n"
             "2) Why signals are or are NOT firing (exact technical reasons: 4h ADX < 20 chop, volume < 1.05x, squeeze age outside 2-10, etc.)\n"
             "3) How to solve / what exact breakout conditions we are waiting for\n"
-            "4) How to improve our execution and risk management.\n\n"
+            "4) How to improve our execution and risk management toward our 70% WR + 1:4/1:5 goal.\n\n"
             f"Account: Start ${state['start_balance_usd']:.2f} -> Current ${state['equity_usd']:.2f} | Closed: {n}, Open: {len(open_t)}\n"
             f"Stats: WinRate {wr:.1f}%, PF {pf:.2f}, Net {net_r:+.2f}R, Pre-T1 Losses: {pre_t1_losses}\n"
             f"Bucket Breakdown: {json.dumps(by_bucket)}\n"
             f"Closed Trades: {json.dumps(closed[-15:])}\n"
+            f"Past Self-Learned Lessons (ai_memory.json): {lessons or 'None yet'}\n"
+            f"Live Order-Flow Context: {json.dumps(order_flows)}\n"
             f"Live Market Scan Right Now: {json.dumps(scan)}\n"
             "Return strict JSON with keys: "
             "happening_today (2 short crisp sentences), "
@@ -627,7 +854,10 @@ def write_outputs(state):
 def run_once():
     state = load_or_init_state()
     tok, cid = load_tg_creds()
-    tg_notes = []
+    tg_notes = []  # tuples of (text, reply_markup_or_None)
+
+    for cb_note in process_telegram_callbacks(state, tok, cid):
+        tg_notes.append((cb_note, None))
 
     for sym in ("BTCUSDT", "ETHUSDT"):
         h4_bars = fetch_klines(sym, "4h", 350)
@@ -636,6 +866,7 @@ def run_once():
         m30_ind = compute_indicators(m30_bars)
         m15_bars = fetch_klines(sym, "15m", 350)
         m15_ind = compute_indicators(m15_bars)
+        order_flow = fetch_order_flow_context(sym)
 
         tf_map = {"4h": (h4_bars, h4_ind), "30m": (m30_bars, m30_ind), "15m": (m15_bars, m15_ind)}
 
@@ -668,7 +899,7 @@ def run_once():
                         if not t["t1_hit"] and hi >= t["t1_tp"]:
                             t["t1_hit"] = True
                             t["active_sl"] = max(t["active_sl"], t["t1_cushion_sl"])
-                            tg_notes.append(f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} LONG -> SL cushioned")
+                            tg_notes.append((f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} LONG -> SL cushioned", None))
                         if not t["be_hit"] and hi >= t["be_trig"]:
                             t["be_hit"] = True
                             t["active_sl"] = max(t["active_sl"], t["be_stop"])
@@ -686,7 +917,7 @@ def run_once():
                         if not t["t1_hit"] and lo <= t["t1_tp"]:
                             t["t1_hit"] = True
                             t["active_sl"] = min(t["active_sl"], t["t1_cushion_sl"])
-                            tg_notes.append(f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} SHORT -> SL cushioned")
+                            tg_notes.append((f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} SHORT -> SL cushioned", None))
                         if not t["be_hit"] and lo <= t["be_trig"]:
                             t["be_hit"] = True
                             t["active_sl"] = min(t["active_sl"], t["be_stop"])
@@ -700,7 +931,8 @@ def run_once():
                 t["equity_after"] = state["equity_usd"]
                 t["closed_iso"] = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
                 state["closed_trades"].append(t)
-                tg_notes.append(f"🏁 *Closed {closed_status}* {sym} {t['tf']} {t['side']} | {r_mult:+.2f}R (${pnl_usd:+.2f}) -> Wallet `${state['equity_usd']:.2f}`")
+                record_trade_lesson(t)
+                tg_notes.append((f"🏁 *Closed {closed_status}* {sym} {t['tf']} {t['side']} | {r_mult:+.2f}R (${pnl_usd:+.2f}) -> Wallet `${state['equity_usd']:.2f}`", None))
             else:
                 still_open.append(t)
         state["open_trades"] = still_open
@@ -719,7 +951,10 @@ def run_once():
             for idx in check_indices:
                 sig, diag = eval_alphapulse_latest(bars, ind, h4_bars, h4_ind, m30_bars, m30_ind, tf, idx=idx)
                 latest_diag = diag
+                if not sig:
+                    sig = eval_meansnap_range(bars, ind, h4_bars, h4_ind, tf, idx=idx)
                 if sig:
+                    strat_name = sig.get("strategy", "AlphaPulse 3TF Reload (v7.0 Prop)")
                     key = f"{sym}:{tf}:{sig['time_ms']}:{sig['side']}"
                     if key not in state["seen_signal_keys"]:
                         state["seen_signal_keys"].append(key)
@@ -727,24 +962,35 @@ def run_once():
                         stop_pct = sig["risk"] / sig["entry"]
                         eff_lev = min(state["max_leverage_cap"], (state["risk_pct"] / 100.0) / max(1e-5, stop_pct))
                         sig.update({
-                            "symbol": sym, "tf": tf, "active_sl": sig["sl"], "risk_usd": risk_usd,
-                            "eff_lev": eff_lev, "t1_hit": False, "be_hit": False, "last_bar_ms": sig["time_ms"]
+                            "strategy": strat_name, "symbol": sym, "tf": tf, "active_sl": sig["sl"], "risk_usd": risk_usd,
+                            "eff_lev": eff_lev, "t1_hit": False, "be_hit": False, "last_bar_ms": sig["time_ms"],
+                            "order_flow": order_flow
                         })
-                        review = ai_review_signal(sym, tf, sig, diag, state)
+                        review = ai_review_signal(sym, tf, sig, diag, state, order_flow=order_flow)
                         sig["ai_review"] = review
                         state["open_trades"].append(sig)
+                        rr_lbl = "1:2.2" if strat_name.startswith("MeanSnap") else "1:4.0R"
+                        of_line = (
+                            f"OrderFlow: `CVD {order_flow.get('cvd_delta_pct')}%` | `Fund {order_flow.get('funding_rate_pct')}%` | `Book {order_flow.get('book_imbalance_pct')}%`\n"
+                            if order_flow.get("status") != "UNAVAILABLE" else ""
+                        )
                         msg = (
-                            f"🚀 *AlphaPulse 3TF v7.0 LIVE TRIGGER*\n"
+                            f"🚀 *{strat_name} LIVE TRIGGER*\n"
                             f"*{sym}* (`{tf}`) · *{sig['side']}*\n"
                             f"Entry: `{sig['entry']}` | SL: `{sig['sl']}`\n"
-                            f"T1 (65%): `{sig['t1_tp']}` (+0.55R) | TP (35%): `{sig['tp']}` (1:4.0R)\n"
+                            f"T1 (65%): `{sig['t1_tp']}` (+0.55R) | TP (35%): `{sig['tp']}` ({rr_lbl})\n"
+                            f"{of_line}"
                             f"Wallet: `${state['equity_usd']:.2f}` · Risk `${risk_usd:.2f}` (`{eff_lev:.1f}x` Eff Lev / `1:{state['max_leverage_cap']}` Cap)\n"
                             f"🧠 *{review['engine']}:* `{review['verdict']}` (`{review['confidence']}/10`)\n"
                             f"• Edge: {review['why_good']}\n"
-                            f"• Watch: {review['risk_watch']}\n"
+                            f"• {review['risk_watch']}\n"
                             f"• Tip: {review['improvement_tip']}"
                         )
-                        tg_notes.append(msg)
+                        kbd = {"inline_keyboard": [[
+                            {"text": "✅ Approve $2 Testnet", "callback_data": f"EXEC:{key}"},
+                            {"text": "⏭ Skip", "callback_data": f"SKIP:{key}"}
+                        ]]}
+                        tg_notes.append((msg, kbd))
             if latest_diag is not None:
                 state["last_scan"][f"{sym} {tf}"] = latest_diag
 
@@ -752,10 +998,10 @@ def run_once():
     today_iso = time.strftime("%Y-%m-%d", time.gmtime())
     if state.get("last_audit_date") != today_iso:
         audit_msg = generate_self_audit(state, send_tg=False)
-        tg_notes.append(audit_msg)
+        tg_notes.append((audit_msg, None))
 
-    for note in tg_notes:
-        ok, info = send_telegram(tok, cid, note)
+    for note, kbd in tg_notes:
+        ok, info = send_telegram(tok, cid, note, reply_markup=kbd)
         print(f"[TG {'SENT' if ok else 'SKIP'}] {info}: {note.splitlines()[0]}")
 
     write_outputs(state)

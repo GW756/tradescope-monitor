@@ -1058,6 +1058,78 @@ button, input, select, textarea {
         box-shadow: -6px 0 24px rgba(0, 0, 0, 0.16);
     }
 }
+
+@media (max-width: 768px) {
+    html, body {
+        overscroll-behavior: none;
+        -webkit-tap-highlight-color: transparent;
+    }
+    .ts-topbar {
+        height: 44px;
+        padding: 0 6px;
+        gap: 4px;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .ts-brand-badge,
+    .ts-divider {
+        display: none;
+    }
+    .ts-btn,
+    .ts-tf-btn {
+        min-height: 32px;
+        padding: 4px 8px;
+        font-size: 11px;
+        flex-shrink: 0;
+    }
+    .ts-drawbar {
+        width: 36px;
+        padding: 4px 2px;
+        gap: 2px;
+        overflow-y: auto;
+    }
+    .ts-drawbar .ts-tool-btn {
+        width: 30px;
+        height: 30px;
+    }
+    .ts-right-rail {
+        width: 38px;
+        padding: 4px 2px;
+    }
+    .ts-rail-btn {
+        width: 32px;
+        height: 32px;
+    }
+    .ts-sidebar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        top: auto;
+        bottom: 40px;
+        width: 100% !important;
+        max-width: 100vw !important;
+        height: 60vh;
+        max-height: 62vh;
+        border-radius: 14px 14px 0 0;
+        border-top: 2px solid var(--tv-blue);
+        box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.22);
+        z-index: 75;
+    }
+    .ts-timebar {
+        height: 40px;
+        padding: 0 6px;
+        gap: 4px;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+    .ts-footer-source,
+    #footerClock {
+        display: none;
+    }
+    .ts-chart-wrap canvas {
+        touch-action: none;
+    }
+}
 </style>
 </head>
 <body>
@@ -1277,6 +1349,7 @@ button, input, select, textarea {
                     <button class="ts-btn ts-btn-sm" data-range="100" type="button">100B</button>
                     <button class="ts-btn ts-btn-sm" data-range="220" type="button">220B</button>
                     <button class="ts-btn ts-btn-sm" data-range="all" type="button">All</button>
+                    <button id="btnLoad5YChart" class="ts-btn ts-btn-sm" type="button" title="Load last 5 years of historical candles onto the live chart">5Y</button>
                     <div class="ts-divider"></div>
                     <span id="footerSource" style="font-size:10.5px; color:var(--tv-text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:52vw;">Initializing feed...</span>
                 </div>
@@ -8734,7 +8807,13 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
     function loadState() {
         try {
             const raw = localStorage.getItem(STORAGE_KEY);
-            if (!raw) return JSON.parse(JSON.stringify(DEFAULT_PERSISTED));
+            if (!raw) {
+                const init = JSON.parse(JSON.stringify(DEFAULT_PERSISTED));
+                if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+                    init.sidebarOpen = false;
+                }
+                return init;
+            }
             const parsed = JSON.parse(raw);
             return {
                 symbol: parsed.symbol || DEFAULT_PERSISTED.symbol,
@@ -9120,6 +9199,10 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
                     this.primaryChart.setVisibleBarRange(r === 'all' ? 'all' : Number(r));
                 });
             });
+            const btn5y = document.getElementById('btnLoad5YChart');
+            if (btn5y) {
+                btn5y.addEventListener('click', () => this.loadFiveYearChartHistory(true));
+            }
 
             // Full Mode
             this.els.btnFullMode.addEventListener('click', () => {
@@ -9868,8 +9951,15 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
             this.els.feedBadge.className = 'ts-feed-badge';
             this.els.feedBadge.innerHTML = '<span class="ts-pulse-dot"></span> Connecting';
 
-            const data = await global.TSFeeds.fetchMarketData(sym, tf, 420);
+            const data = await global.TSFeeds.fetchMarketData(sym, tf, 1000);
             this.marketData = data;
+            const loadToken = `${sym}:${tf}:${Date.now()}`;
+            this._activeLoadToken = loadToken;
+            const btn5y = document.getElementById('btnLoad5YChart');
+            if (btn5y) {
+                btn5y.textContent = '5Y';
+                btn5y.disabled = false;
+            }
 
             if (!data.hasFootprint && this.state.overlays.footprint) {
                 this.state.overlays.footprint = false;
@@ -9898,6 +9988,57 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
 
             if (this.state.splitMode) this._loadSecondarySplitChart();
             this._loadMtfHeatmap();
+
+            // Automatically backfill 5Y history in background for 1D and 4h (fast, <=11 calls)
+            if (tf === '1D' || tf === '4h') {
+                this.loadFiveYearChartHistory(false, loadToken);
+            }
+        }
+
+        async loadFiveYearChartHistory(zoomToAll, expectedToken) {
+            if (!this.marketData) return;
+            const sym = this.state.symbol;
+            const tf = this.state.timeframe;
+            const token = expectedToken || this._activeLoadToken;
+            const btn5y = document.getElementById('btnLoad5YChart');
+            if (btn5y) {
+                btn5y.disabled = true;
+                btn5y.textContent = '5Y…';
+            }
+            try {
+                const hist = await global.TSFeeds.fetchFiveYearHistory(sym, tf, (p) => {
+                    if (btn5y && this._activeLoadToken === token) {
+                        btn5y.textContent = `5Y ${p.pct}%`;
+                    }
+                }, true);
+                if (this._activeLoadToken !== token || !hist || !hist.bars || hist.bars.length <= this.marketData.bars.length) {
+                    if (btn5y) { btn5y.textContent = '5Y ✓'; btn5y.disabled = false; }
+                    return;
+                }
+                const liveTail = this.marketData.bars.slice(-5);
+                const mergedMap = new Map();
+                for (const b of hist.bars) mergedMap.set(b.time, b);
+                for (const b of liveTail) mergedMap.set(b.time, b);
+                const merged = Array.from(mergedMap.values()).sort((a, b) => a.time - b.time);
+                this.marketData.bars = merged;
+                this.marketData.source = hist.source || this.marketData.source;
+                if (this.els.footerSource) {
+                    this.els.footerSource.textContent = `Source: ${this.marketData.source} (${merged.length} bars) | Hypothetical backtests do not promise future results.`;
+                }
+                this._recomputeAnalysis();
+                if (zoomToAll) {
+                    this.primaryChart.setVisibleBarRange('all');
+                }
+                if (btn5y) {
+                    btn5y.textContent = `5Y (${Math.round(merged.length / 1000)}k)`;
+                    btn5y.disabled = false;
+                }
+            } catch (_) {
+                if (btn5y) {
+                    btn5y.textContent = '5Y';
+                    btn5y.disabled = false;
+                }
+            }
         }
 
         async _loadSecondarySplitChart() {
