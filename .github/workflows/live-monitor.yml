@@ -58,6 +58,8 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          BINANCE_TESTNET_API_KEY: ${{ secrets.BINANCE_TESTNET_API_KEY }}
+          BINANCE_TESTNET_SECRET: ${{ secrets.BINANCE_TESTNET_SECRET }}
         run: python3 live_telegram_monitor.py --once
 
       - name: Save forward journal, AI audit & challenge state
@@ -65,7 +67,7 @@ jobs:
         run: |
           git config user.name "tradescope-bot"
           git config user.email "tradescope-bot@users.noreply.github.com"
-          git add forward_20_trade_challenge.json forward_20_trade_journal.csv forward_5day_journal.md ai_self_audit_report.md
+          git add forward_20_trade_challenge.json forward_20_trade_journal.csv forward_5day_journal.md ai_self_audit_report.md ai_memory.json
           if ! git diff --cached --quiet; then
             git commit -m "chore: update forward 20-trade state & AI audit [skip ci]"
             git pull --rebase origin "${{ github.ref_name }}" || true
