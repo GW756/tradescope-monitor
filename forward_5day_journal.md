@@ -1,8 +1,8 @@
 # Forward 20-Trade Challenge & 5-Day Journal (`2026-12-11` → `2027-02-10`)
 
-- **Active Strategy**: `AlphaPulse 3TF Reload (v7.0 Prop)`
+- **Active Strategy**: `AlphaPulse 3TF v7.0 + Vortex Squeeze Elite v8.0`
 - **Start Balance**: `$100.00` | **Current Demo Equity**: `$100.00` (`+0.00%`)
-- **Risk Rules**: `2.0%` per trade (`$2.00` risk) | Broker Max Leverage Cap `1:1000`
+- **Risk Rules**: `1.0%` per trade (`$1.00` risk) | Broker Max Leverage Cap `1:1000`
 - **5-Day Checkpoint Date**: `2026-12-16` | **Challenge Progress**: `0 / 20` closed trades (`0` open)
 - **Performance So Far**: Win Rate `0.0%` | Profit Factor `0.00`
 

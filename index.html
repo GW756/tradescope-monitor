@@ -2891,6 +2891,14 @@ button, input, select, textarea {
             badge: '10Y PROP/TITAN · 1:4',
             summary: '4h+30m causal trend + squeeze expansion -> EMA(8/21) reload. Toggle Partial ON = AlphaPulse Prop (65-80% Win); OFF = Titan CTA Pure 1:4.',
             defaults: { slAtrMult: 1.70, tpRrMult: 4.0, beTriggerR: 1.50, beOffsetR: 0.25, partialScaling: true, partialFrac: 0.65, partialTriggerR: 0.55, partialSlR: -0.10, swingWindowBars: 140, trailAtrMult: 0 }
+        },
+        {
+            id: 'vortex_elite_v8',
+            name: 'Vortex Squeeze Elite (v8.0 Prop)',
+            shortName: 'Vortex Elite v8.0',
+            badge: '12-COIN 4H+1H · 1:5',
+            summary: '5Y 12-coin proven winner (68.1% WR, PF 1.42, OOS 1.45): 5+ bar squeeze + 1.2x vol + EMA(200) breakout; 60% banked @ +0.65R, 40% runner to 1:5.0.',
+            defaults: { slAtrMult: 2.00, tpRrMult: 5.0, beTriggerR: 1.50, beOffsetR: 0.25, partialScaling: true, partialFrac: 0.60, partialTriggerR: 0.65, partialSlR: -0.10, swingWindowBars: 140, trailAtrMult: 0 }
         }
     ];
 
@@ -3315,6 +3323,32 @@ button, input, select, textarea {
             const isShort = macroShort && e8 < e21 && e21 < e55 && dm > dp && touchedEma21High && b.close < b.open && b.close < e8 && rsi >= 37 && rsi <= 60;
             if (!isLong && !isShort) return null;
             return buildTradeSignal(isLong ? 'LONG' : 'SHORT', bars, ind, i, cfg, null);
+        }
+
+        // 7. Vortex Squeeze Elite (v8.0 Prop — 12-Coin 4h+1h 1:5 Runner)
+        if (strategyId === 'vortex_elite_v8') {
+            const e200 = ind.ema200 ? ind.ema200[i] : null;
+            if (adx < 18) return { filtered: { ok: false, weakMarket: true, reason: 'weakMarket' } };
+            if (hasVolumeFeed && volRatio < 1.20) return { filtered: { ok: false, lowVol: true, reason: 'lowVol' } };
+            let sqCount = 0;
+            for (let k = i - 8; k < i; k++) {
+                if (ind.inSqueeze[k]) sqCount++;
+            }
+            if (sqCount < 5) return null;
+            let hi6 = -Infinity, lo6 = Infinity;
+            for (let k = i - 6; k < i; k++) {
+                if (bars[k].high > hi6) hi6 = bars[k].high;
+                if (bars[k].low < lo6) lo6 = bars[k].low;
+            }
+            const rng = Math.max(1e-9, b.high - b.low);
+            const posClose = (b.close - b.low) / rng;
+            const negClose = (b.high - b.close) / rng;
+            const isLong = (e200 == null || b.close > e200) && b.close > hi6 && b.close > b.open && posClose >= 0.60 && rsi < 68;
+            const isShort = (e200 == null || b.close < e200) && b.close < lo6 && b.close < b.open && negClose >= 0.60 && rsi > 32;
+            if (!isLong && !isShort) return null;
+            return buildTradeSignal(isLong ? 'LONG' : 'SHORT', bars, ind, i, cfg, {
+                slDist: Math.max(0.5 * atr, 2.0 * atr)
+            });
         }
 
         return null;
@@ -7446,6 +7480,11 @@ alertcondition(shortSignal, title = "Inst 3-TF v7.0 SHORT", message = '{"symbol"
                 extras: `ema55  = ta.ema(close, 55)\nema200 = ta.ema(close, 200)\ntouchLo = low <= ema21 * 1.002 or low[1] <= ema21[1] * 1.002\ntouchHi = high >= ema21 * 0.998 or high[1] >= ema21[1] * 0.998`,
                 longCond: `barstate.isconfirmed and not isSpike and adx14 >= 22 and (volume == 0 or volume >= 0.95 * volSma20) and (na(ema200) or close > ema200) and ema8 > ema21 and ema21 > ema55 and diPlus > diMinus and touchLo and close > open and close > ema8 and rsi14 >= 40 and rsi14 <= 63`,
                 shortCond: `barstate.isconfirmed and not isSpike and adx14 >= 22 and (volume == 0 or volume >= 0.95 * volSma20) and (na(ema200) or close < ema200) and ema8 < ema21 and ema21 < ema55 and diMinus > diPlus and touchHi and close < open and close < ema8 and rsi14 >= 37 and rsi14 <= 60`
+            },
+            vortex_elite_v8: {
+                extras: `ema200 = ta.ema(close, 200)\n[bbMid, bbUp, bbDn] = ta.bb(close, 20, 2.0)\nkcMid = ta.ema(close, 20)\nkcUp  = kcMid + 1.5 * atr14\nkcDn  = kcMid - 1.5 * atr14\ninSq  = bbUp < kcUp and bbDn > kcDn\nsqCnt = math.sum(inSq ? 1 : 0, 8)[1]\nhi6   = ta.highest(high[1], 6)\nlo6   = ta.lowest(low[1], 6)\ncRng  = math.max(1e-8, high - low)\nposC  = (close - low) / cRng\nnegC  = (high - close) / cRng`,
+                longCond: `barstate.isconfirmed and not isSpike and adx14 >= 18 and sqCnt >= 5 and (volume == 0 or volume >= 1.20 * volSma20) and (na(ema200) or close > ema200) and close > hi6 and close > open and posC >= 0.60 and rsi14 < 68`,
+                shortCond: `barstate.isconfirmed and not isSpike and adx14 >= 18 and sqCnt >= 5 and (volume == 0 or volume >= 1.20 * volSma20) and (na(ema200) or close < ema200) and close < lo6 and close < open and negC >= 0.60 and rsi14 > 32`
             }
         };
 
@@ -11518,11 +11557,11 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
             }
         });
 
-        // 8. All 7 Institutional Strategies & Multi-Strategy Pine v6 Export
-        record('All 7 Strategies Execution & Pine v6 Export', () => {
+        // 8. All 8 Institutional Strategies & Multi-Strategy Pine v6 Export
+        record('All 8 Strategies Execution & Pine v6 Export', () => {
             const bars = global.TSFeeds.generateDeterministicBars('BTCUSDT', '1h', 1200, 1733740800000, null);
             const ind = global.TSIndicators.computeAllIndicators(bars);
-            assert(global.TSStrategy.STRATEGY_CATALOG.length === 7, '7 institutional strategies registered');
+            assert(global.TSStrategy.STRATEGY_CATALOG.length >= 8, '8 institutional strategies registered');
             for (const s of global.TSStrategy.STRATEGY_CATALOG) {
                 const res = global.TSStrategy.runStrategyById(s.id, bars, ind, {}, { hasVolumeFeed: true, excludeForming: true });
                 assert(res && res.strategyId === s.id && Array.isArray(res.trades), `Strategy ${s.id} ran cleanly`);

@@ -26,6 +26,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATE_PATH = os.path.join(BASE_DIR, "forward_20_trade_challenge.json")
@@ -34,6 +35,12 @@ JOURNAL_MD_PATH = os.path.join(BASE_DIR, "forward_5day_journal.md")
 AUDIT_MD_PATH = os.path.join(BASE_DIR, "ai_self_audit_report.md")
 AI_MEMORY_PATH = os.path.join(BASE_DIR, "ai_memory.json")
 TG_CONFIG_PATH = os.path.join(BASE_DIR, "telegram_config.json")
+
+ELITE_VORTEX_COINS = (
+    "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "LINKUSDT", "UNIUSDT",
+    "ATOMUSDT", "DOTUSDT", "INJUSDT", "XLMUSDT", "BCHUSDT", "STXUSDT"
+)
+ALPHAPULSE_COINS = ("BTCUSDT", "ETHUSDT")
 
 
 def fetch_coinbase_klines(symbol, interval, limit=350):
@@ -338,17 +345,108 @@ def eval_meansnap_range(bars, ind, h4_bars, h4_ind, tf, idx=None):
     risk = min(2.2 * a, max(1.4 * a, rng * 0.85))
     return {
         "strategy": "MeanSnap Range (v7.0)",
+        "t1_weight": 0.65,
+        "t1_r": 0.55,
+        "tp_r": 2.20,
         "time_ms": ts,
         "time_iso": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
         "side": side,
-        "entry": round(cl, 2),
+        "entry": round(cl, 4 if cl < 10 else 2),
         "risk": risk,
-        "sl": round(cl - risk if side == "LONG" else cl + risk, 2),
-        "t1_tp": round(cl + 0.55 * risk if side == "LONG" else cl - 0.55 * risk, 2),
-        "t1_cushion_sl": round(cl - 0.10 * risk if side == "LONG" else cl + 0.10 * risk, 2),
-        "be_trig": round(cl + 1.30 * risk if side == "LONG" else cl - 1.30 * risk, 2),
-        "be_stop": round(cl + 0.15 * risk if side == "LONG" else cl - 0.15 * risk, 2),
-        "tp": round(cl + 2.20 * risk if side == "LONG" else cl - 2.20 * risk, 2),
+        "sl": round(cl - risk if side == "LONG" else cl + risk, 4 if cl < 10 else 2),
+        "t1_tp": round(cl + 0.55 * risk if side == "LONG" else cl - 0.55 * risk, 4 if cl < 10 else 2),
+        "t1_cushion_sl": round(cl - 0.10 * risk if side == "LONG" else cl + 0.10 * risk, 4 if cl < 10 else 2),
+        "be_trig": round(cl + 1.30 * risk if side == "LONG" else cl - 1.30 * risk, 4 if cl < 10 else 2),
+        "be_stop": round(cl + 0.15 * risk if side == "LONG" else cl - 0.15 * risk, 4 if cl < 10 else 2),
+        "tp": round(cl + 2.20 * risk if side == "LONG" else cl - 2.20 * risk, 4 if cl < 10 else 2),
+    }
+
+
+def eval_vortex_squeeze_elite(bars, ind, h4_bars, h4_ind, tf, idx=None):
+    """Vortex Squeeze Elite (v8.0 Prop): 4h+1h BB/Keltner Squeeze Breakout (60%@+0.65R + 40%@+5.0R)."""
+    if tf not in ("4h", "1h"):
+        return None
+    n = len(bars)
+    i = (n - 2) if idx is None else idx
+    if i < 205 or i >= n - 1:
+        return None
+    tf_ms = 14400000 if tf == "4h" else 3600000
+    close_ms = bars[i][0] + tf_ms
+
+    h4_idx = -1
+    for j in range(len(h4_bars) - 1):
+        if h4_bars[j][0] + 14400000 <= close_ms:
+            h4_idx = j
+    if h4_idx < 60 or h4_ind["e55"][h4_idx] is None or h4_ind["e21"][h4_idx - 3] is None or h4_ind["adx14"][h4_idx] is None:
+        return None
+    if h4_ind["adx14"][h4_idx] < 20:
+        return None
+
+    a, ax, r, vma, e200 = ind["atr14"][i], ind["adx14"][i], ind["rsi14"][i], ind["vsma"][i], ind["e200"][i]
+    if None in (a, ax, r, vma, e200) or ax < 18:
+        return None
+    ts, o, hi, lo, cl, v = bars[i]
+    vr = v / vma if vma > 0 else 1.0
+    rng = max(1e-9, hi - lo)
+    sq_c = sum(1 for x in range(i - 8, i) if x >= 0 and ind["in_sq"][x])
+    if rng > 2.5 * a or vr < 1.20 or sq_c < 5:
+        return None
+
+    h4_bull = (
+        h4_ind["e21"][h4_idx] > h4_ind["e55"][h4_idx]
+        and h4_ind["e21"][h4_idx] > h4_ind["e21"][h4_idx - 3]
+        and h4_bars[h4_idx][4] > h4_ind["e55"][h4_idx]
+        and (h4_ind["rsi14"][h4_idx] or 50) < 70
+    )
+    h4_bear = (
+        h4_ind["e21"][h4_idx] < h4_ind["e55"][h4_idx]
+        and h4_ind["e21"][h4_idx] < h4_ind["e21"][h4_idx - 3]
+        and h4_bars[h4_idx][4] < h4_ind["e55"][h4_idx]
+        and (h4_ind["rsi14"][h4_idx] or 50) > 30
+    )
+    pos_c = (cl - lo) / rng
+    neg_c = (hi - cl) / rng
+    hi6 = max(bars[x][2] for x in range(i - 6, i))
+    lo6 = min(bars[x][3] for x in range(i - 6, i))
+
+    side = None
+    if h4_bull and cl > e200 and cl > hi6 and cl > o and pos_c >= 0.60 and r < 68:
+        side = "LONG"
+    elif h4_bear and cl < e200 and cl < lo6 and cl < o and neg_c >= 0.60 and r > 32:
+        side = "SHORT"
+    if not side:
+        return None
+
+    risk = 2.0 * a
+    prec = 4 if cl < 10 else 2
+    return {
+        "strategy": "Vortex Squeeze Elite (v8.0 Prop)",
+        "t1_weight": 0.60,
+        "t1_r": 0.65,
+        "tp_r": 5.00,
+        "time_ms": ts,
+        "time_iso": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
+        "side": side,
+        "entry": round(cl, prec),
+        "risk": risk,
+        "sl": round(cl - risk if side == "LONG" else cl + risk, prec),
+        "t1_tp": round(cl + 0.65 * risk if side == "LONG" else cl - 0.65 * risk, prec),
+        "t1_cushion_sl": round(cl - 0.10 * risk if side == "LONG" else cl + 0.10 * risk, prec),
+        "be_trig": round(cl + 1.50 * risk if side == "LONG" else cl - 1.50 * risk, prec),
+        "be_stop": round(cl + 0.25 * risk if side == "LONG" else cl - 0.25 * risk, prec),
+        "tp": round(cl + 5.00 * risk if side == "LONG" else cl - 5.00 * risk, prec),
+        "diag": {
+            "price": cl,
+            "time": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
+            "regime": "4h BULL" if h4_bull else "4h BEAR",
+            "h4_adx": round(h4_ind["adx14"][h4_idx] or 0, 1),
+            "m30_bias": "BULL" if h4_bull else "BEAR",
+            "sq_age": 0,
+            "sq_side": side,
+            "rsi": round(r, 1),
+            "adx": round(ax, 1),
+            "vol_x": round(vr, 2),
+        }
     }
 
 
@@ -584,6 +682,22 @@ def record_trade_lesson(trade):
     })
     mem["lessons"] = mem["lessons"][-30:]
     mem["total_reviewed"] = mem.get("total_reviewed", 0) + 1
+
+    # Agent 11: Update per-coin & strategy ledger + auto-demote if live PF < 1.0 after 5+ trades
+    ledger = mem.setdefault("coin_strategy_ledger", {})
+    strat_key = trade.get("strategy", "AlphaPulse 3TF Reload (v7.0 Prop)")
+    ck = f"{trade['symbol']}|{strat_key}"
+    rec = ledger.setdefault(ck, {"n": 0, "w": 0, "gw": 0.0, "gl": 0.0, "pf": 0.0, "demoted": False})
+    rec["n"] += 1
+    if trade["r_mult"] > 0.05:
+        rec["w"] += 1
+    if trade["r_mult"] > 0:
+        rec["gw"] += trade["r_mult"]
+    elif trade["r_mult"] < 0:
+        rec["gl"] += -trade["r_mult"]
+    rec["pf"] = round(rec["gw"] / rec["gl"], 2) if rec["gl"] > 1e-9 else (99.9 if rec["gw"] > 0 else 0.0)
+    if rec["n"] >= 5 and rec["pf"] < 1.0:
+        rec["demoted"] = True
     save_ai_memory(mem)
 
 
@@ -628,19 +742,22 @@ def ai_review_signal(sym, tf, sig, diag, state, order_flow=None):
         res = call_gemini_json(prompt, api_key)
         if isinstance(res, dict) and res.get("verdict"):
             res["engine"] = f"12-Agent Gemini Desk ({passed_9}/9 Quant)"
+            res["quality_grade"] = "A+" if int(res.get("confidence", score)) >= 9 else ("A" if int(res.get("confidence", score)) >= 7 else "B")
             res["desk_votes"] = desk_votes
             return res
 
     score = max(1, min(10, passed_9 + (1 if (diag.get("vol_x") or 0) >= 1.25 else 0)))
     verdict = "SKIP" if passed_9 <= 5 else ("HALF_1PCT" if correlated or passed_9 <= 7 else "APPROVE_2PCT")
+    grade = "A+" if score >= 9 else ("A" if score >= 7 else "B")
     return {
         "engine": f"12-Agent Quant Desk ({passed_9}/9)",
+        "quality_grade": grade,
         "verdict": verdict,
         "confidence": score,
         "desk_votes": desk_votes,
         "why_good": f"{session} session setup with {passed_9}/9 specialist agents passing",
         "risk_watch": f"Devil's Advocate: correlated {correlated[0]['symbol']} open" if correlated else "Devil's Advocate: watch SL volatility & funding",
-        "improvement_tip": "Use 1% size due to correlation" if correlated else "Bank 65% at T1 (+0.55R) and let 35% run"
+        "improvement_tip": "Use 0.5%-1% size due to correlation" if correlated else f"Bank {int(sig.get('t1_weight', 0.60) * 100)}% at T1 (+{sig.get('t1_r', 0.65)}R) and let runner ride"
     }
 
 
@@ -786,14 +903,14 @@ def load_or_init_state():
     day5_iso = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5 * 86400))
     end2m_iso = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 61 * 86400))
     return {
-        "strategy": "AlphaPulse 3TF Reload (v7.0 Prop)",
+        "strategy": "AlphaPulse 3TF v7.0 + Vortex Squeeze Elite v8.0",
         "start_date": now_iso,
         "five_day_review_date": day5_iso,
         "two_month_end_date": end2m_iso,
         "target_trades": 20,
         "start_balance_usd": 100.0,
         "equity_usd": 100.0,
-        "risk_pct": 2.0,
+        "risk_pct": 1.0,
         "max_leverage_cap": 1000,
         "seen_signal_keys": [],
         "open_trades": [],
@@ -851,6 +968,30 @@ def write_outputs(state):
         f.write("\n".join(lines) + "\n")
 
 
+def check_loss_lockout(state):
+    """Agent 9: Daily -3% (-3R) and Weekly -6% (-6R) drawdown lockout guardrails."""
+    today_prefix = time.strftime("%Y-%m-%d", time.gmtime())
+    week_cutoff = time.time() - 7 * 86400
+    daily_pnl = 0.0
+    weekly_pnl = 0.0
+    for t in state.get("closed_trades", []):
+        c_iso = t.get("closed_iso", "")
+        if c_iso.startswith(today_prefix):
+            daily_pnl += float(t.get("pnl_usd", 0.0))
+        try:
+            c_ts = time.mktime(time.strptime(c_iso.replace(" UTC", ""), "%Y-%m-%d %H:%M"))
+            if c_ts >= week_cutoff:
+                weekly_pnl += float(t.get("pnl_usd", 0.0))
+        except Exception:
+            pass
+    eq = max(1.0, float(state.get("equity_usd", 100.0)))
+    if (daily_pnl / eq * 100.0) <= -3.0:
+        return True, f"Daily Max Loss (-3.0%) reached (${daily_pnl:+.2f})"
+    if (weekly_pnl / eq * 100.0) <= -6.0:
+        return True, f"Weekly Max Loss (-6.0%) reached (${weekly_pnl:+.2f})"
+    return False, None
+
+
 def run_once():
     state = load_or_init_state()
     tok, cid = load_tg_creds()
@@ -859,27 +1000,43 @@ def run_once():
     for cb_note in process_telegram_callbacks(state, tok, cid):
         tg_notes.append((cb_note, None))
 
-    for sym in ("BTCUSDT", "ETHUSDT"):
-        h4_bars = fetch_klines(sym, "4h", 350)
-        h4_ind = compute_indicators(h4_bars)
-        m30_bars = fetch_klines(sym, "30m", 350)
-        m30_ind = compute_indicators(m30_bars)
-        m15_bars = fetch_klines(sym, "15m", 350)
-        m15_ind = compute_indicators(m15_bars)
-        order_flow = fetch_order_flow_context(sym)
+    all_coins = tuple(dict.fromkeys(ALPHAPULSE_COINS + ELITE_VORTEX_COINS))
 
-        tf_map = {"4h": (h4_bars, h4_ind), "30m": (m30_bars, m30_ind), "15m": (m15_bars, m15_ind)}
+    def load_coin_bundle(sym):
+        tfs = ("4h", "30m", "15m", "1h") if sym in ALPHAPULSE_COINS else ("4h", "1h")
+        tf_map = {}
+        for tf in tfs:
+            bars = fetch_klines(sym, tf, 350)
+            tf_map[tf] = (bars, compute_indicators(bars))
+        of = fetch_order_flow_context(sym) if sym in ALPHAPULSE_COINS else {"symbol": sym, "status": "SKIPPED_ALT"}
+        return sym, tf_map, of
+
+    bundles = {}
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for res in ex.map(load_coin_bundle, all_coins):
+            bundles[res[0]] = (res[1], res[2])
+
+    mem = load_ai_memory()
+    ledger = mem.get("coin_strategy_ledger", {})
+
+    for sym in all_coins:
+        tf_map, order_flow = bundles[sym]
+        h4_bars, h4_ind = tf_map["4h"]
+        m30_bars, m30_ind = tf_map.get("30m", (h4_bars, h4_ind))
 
         # Update open paper trades chronologically across any newly confirmed bars
         still_open = []
         for t in state["open_trades"]:
-            if t["symbol"] != sym:
+            if t["symbol"] != sym or t["tf"] not in tf_map:
                 still_open.append(t)
                 continue
             cur_bars = tf_map[t["tf"]][0]
             last_bar_ms = t.get("last_bar_ms", t["time_ms"])
             closed_status = None
             r_mult = 0.0
+            t1_w = float(t.get("t1_weight", 0.65))
+            t1_r = float(t.get("t1_r", 0.55))
+            tp_r = float(t.get("tp_r", 4.0))
             for bar in cur_bars[:-1]:
                 if bar[0] <= last_bar_ms:
                     continue
@@ -888,36 +1045,36 @@ def run_once():
                 if t["side"] == "LONG":
                     if lo <= t["active_sl"]:
                         rem_r = (t["active_sl"] - t["entry"]) / t["risk"]
-                        r_mult = (0.65 * 0.55 + 0.35 * rem_r) if t["t1_hit"] else rem_r
+                        r_mult = (t1_w * t1_r + (1.0 - t1_w) * rem_r) if t["t1_hit"] else rem_r
                         closed_status = "WIN" if r_mult > 0.05 else ("BE" if r_mult >= 0 else "LOSS")
                         break
                     elif hi >= t["tp"]:
-                        r_mult = 0.65 * 0.55 + 0.35 * 4.0
+                        r_mult = t1_w * t1_r + (1.0 - t1_w) * tp_r
                         closed_status = "WIN"
                         break
                     else:
                         if not t["t1_hit"] and hi >= t["t1_tp"]:
                             t["t1_hit"] = True
                             t["active_sl"] = max(t["active_sl"], t["t1_cushion_sl"])
-                            tg_notes.append((f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} LONG -> SL cushioned", None))
+                            tg_notes.append((f"✅ *T1 Hit ({int(t1_w*100)}% Banked @ +{t1_r:.2f}R)* {sym} {t['tf']} LONG -> SL cushioned", None))
                         if not t["be_hit"] and hi >= t["be_trig"]:
                             t["be_hit"] = True
                             t["active_sl"] = max(t["active_sl"], t["be_stop"])
                 else:
                     if hi >= t["active_sl"]:
                         rem_r = (t["entry"] - t["active_sl"]) / t["risk"]
-                        r_mult = (0.65 * 0.55 + 0.35 * rem_r) if t["t1_hit"] else rem_r
+                        r_mult = (t1_w * t1_r + (1.0 - t1_w) * rem_r) if t["t1_hit"] else rem_r
                         closed_status = "WIN" if r_mult > 0.05 else ("BE" if r_mult >= 0 else "LOSS")
                         break
                     elif lo <= t["tp"]:
-                        r_mult = 0.65 * 0.55 + 0.35 * 4.0
+                        r_mult = t1_w * t1_r + (1.0 - t1_w) * tp_r
                         closed_status = "WIN"
                         break
                     else:
                         if not t["t1_hit"] and lo <= t["t1_tp"]:
                             t["t1_hit"] = True
                             t["active_sl"] = min(t["active_sl"], t["t1_cushion_sl"])
-                            tg_notes.append((f"✅ *T1 Hit (65% Banked @ +0.55R)* {sym} {t['tf']} SHORT -> SL cushioned", None))
+                            tg_notes.append((f"✅ *T1 Hit ({int(t1_w*100)}% Banked @ +{t1_r:.2f}R)* {sym} {t['tf']} SHORT -> SL cushioned", None))
                         if not t["be_hit"] and lo <= t["be_trig"]:
                             t["be_hit"] = True
                             t["active_sl"] = min(t["active_sl"], t["be_stop"])
@@ -937,61 +1094,82 @@ def run_once():
                 still_open.append(t)
         state["open_trades"] = still_open
 
+        locked, lock_reason = check_loss_lockout(state)
+        if locked:
+            continue
+
         now_ms = int(time.time() * 1000)
-        for tf in ("4h", "30m", "15m"):
+        for tf in tf_map:
             bars, ind = tf_map[tf]
-            tf_ms = 900000 if tf == "15m" else (1800000 if tf == "30m" else 14400000)
+            tf_ms = 900000 if tf == "15m" else (1800000 if tf == "30m" else (3600000 if tf == "1h" else 14400000))
             check_indices = []
-            if len(bars) >= 3 and (now_ms - (bars[-3][0] + tf_ms)) <= 45 * 60 * 1000:
+            if len(bars) >= 3 and (now_ms - (bars[-3][0] + tf_ms)) <= 65 * 60 * 1000:
                 check_indices.append(len(bars) - 3)
             if len(bars) >= 2:
                 check_indices.append(len(bars) - 2)
 
             latest_diag = None
             for idx in check_indices:
-                sig, diag = eval_alphapulse_latest(bars, ind, h4_bars, h4_ind, m30_bars, m30_ind, tf, idx=idx)
-                latest_diag = diag
-                if not sig:
+                sig, diag = None, None
+                if sym in ALPHAPULSE_COINS and tf in ("4h", "30m", "15m"):
+                    sig, diag = eval_alphapulse_latest(bars, ind, h4_bars, h4_ind, m30_bars, m30_ind, tf, idx=idx)
+                    latest_diag = diag
+                if not sig and sym in ELITE_VORTEX_COINS and tf in ("4h", "1h"):
+                    sig = eval_vortex_squeeze_elite(bars, ind, h4_bars, h4_ind, tf, idx=idx)
+                    if sig and diag is None:
+                        diag = sig.get("diag", {})
+                if not sig and sym in ALPHAPULSE_COINS and tf == "4h":
                     sig = eval_meansnap_range(bars, ind, h4_bars, h4_ind, tf, idx=idx)
+
                 if sig:
                     strat_name = sig.get("strategy", "AlphaPulse 3TF Reload (v7.0 Prop)")
+                    if ledger.get(f"{sym}|{strat_name}", {}).get("demoted"):
+                        continue
+                    same_side_open = sum(1 for ot in state["open_trades"] if ot["side"] == sig["side"])
+                    if same_side_open >= 7:
+                        continue
                     key = f"{sym}:{tf}:{sig['time_ms']}:{sig['side']}"
                     if key not in state["seen_signal_keys"]:
                         state["seen_signal_keys"].append(key)
-                        risk_usd = state["equity_usd"] * (state["risk_pct"] / 100.0)
+                        risk_pct = float(state.get("risk_pct", 1.0))
+                        risk_usd = state["equity_usd"] * (risk_pct / 100.0)
                         stop_pct = sig["risk"] / sig["entry"]
-                        eff_lev = min(state["max_leverage_cap"], (state["risk_pct"] / 100.0) / max(1e-5, stop_pct))
+                        eff_lev = min(state["max_leverage_cap"], (risk_pct / 100.0) / max(1e-5, stop_pct))
+                        t1_w = float(sig.get("t1_weight", 0.65))
+                        t1_r = float(sig.get("t1_r", 0.55))
+                        tp_r = float(sig.get("tp_r", 4.0))
                         sig.update({
                             "strategy": strat_name, "symbol": sym, "tf": tf, "active_sl": sig["sl"], "risk_usd": risk_usd,
                             "eff_lev": eff_lev, "t1_hit": False, "be_hit": False, "last_bar_ms": sig["time_ms"],
-                            "order_flow": order_flow
+                            "order_flow": order_flow, "t1_weight": t1_w, "t1_r": t1_r, "tp_r": tp_r
                         })
-                        review = ai_review_signal(sym, tf, sig, diag, state, order_flow=order_flow)
+                        of_live = order_flow if order_flow.get("status") != "SKIPPED_ALT" else fetch_order_flow_context(sym)
+                        review = ai_review_signal(sym, tf, sig, diag or {}, state, order_flow=of_live)
                         sig["ai_review"] = review
                         state["open_trades"].append(sig)
-                        rr_lbl = "1:2.2" if strat_name.startswith("MeanSnap") else "1:4.0R"
+                        rr_lbl = f"1:{tp_r:.1f}"
                         of_line = (
-                            f"OrderFlow: `CVD {order_flow.get('cvd_delta_pct')}%` | `Fund {order_flow.get('funding_rate_pct')}%` | `Book {order_flow.get('book_imbalance_pct')}%`\n"
-                            if order_flow.get("status") != "UNAVAILABLE" else ""
+                            f"OrderFlow: `CVD {of_live.get('cvd_delta_pct')}%` | `Fund {of_live.get('funding_rate_pct')}%` | `Book {of_live.get('book_imbalance_pct')}%`\n"
+                            if of_live.get("status") not in ("UNAVAILABLE", "SKIPPED_ALT") else ""
                         )
                         msg = (
-                            f"🚀 *{strat_name} LIVE TRIGGER*\n"
+                            f"🏆 *[GRADE {review.get('quality_grade', 'A')}] {strat_name}*\n"
                             f"*{sym}* (`{tf}`) · *{sig['side']}*\n"
                             f"Entry: `{sig['entry']}` | SL: `{sig['sl']}`\n"
-                            f"T1 (65%): `{sig['t1_tp']}` (+0.55R) | TP (35%): `{sig['tp']}` ({rr_lbl})\n"
+                            f"T1 ({int(t1_w*100)}%): `{sig['t1_tp']}` (+{t1_r:.2f}R) | TP ({int((1-t1_w)*100)}%): `{sig['tp']}` ({rr_lbl} Runner)\n"
                             f"{of_line}"
-                            f"Wallet: `${state['equity_usd']:.2f}` · Risk `${risk_usd:.2f}` (`{eff_lev:.1f}x` Eff Lev / `1:{state['max_leverage_cap']}` Cap)\n"
+                            f"Wallet: `${state['equity_usd']:.2f}` · Risk `${risk_usd:.2f}` (`{risk_pct}%` | `{eff_lev:.1f}x` Eff Lev)\n"
                             f"🧠 *{review['engine']}:* `{review['verdict']}` (`{review['confidence']}/10`)\n"
                             f"• Edge: {review['why_good']}\n"
                             f"• {review['risk_watch']}\n"
                             f"• Tip: {review['improvement_tip']}"
                         )
                         kbd = {"inline_keyboard": [[
-                            {"text": "✅ Approve $2 Testnet", "callback_data": f"EXEC:{key}"},
+                            {"text": f"✅ Approve ${risk_usd:.2f} Testnet", "callback_data": f"EXEC:{key}"},
                             {"text": "⏭ Skip", "callback_data": f"SKIP:{key}"}
                         ]]}
                         tg_notes.append((msg, kbd))
-            if latest_diag is not None:
+            if latest_diag is not None and sym in ALPHAPULSE_COINS:
                 state["last_scan"][f"{sym} {tf}"] = latest_diag
 
     # Auto-run Daily AI Brain Briefing & Self-Audit once per UTC day

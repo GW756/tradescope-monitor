@@ -1,4 +1,28 @@
 {
+  "strategy_baselines": {
+    "AlphaPulse 3TF Reload (v7.0 Prop)": {
+      "wr_pct": 67.8,
+      "pf": 1.49,
+      "oos_pf": 1.35,
+      "rr": "1:4.0 (65%@+0.55R + 35%@+4.0R)",
+      "monthly_avg": 1.15
+    },
+    "Vortex Squeeze Elite (v8.0 Prop)": {
+      "wr_pct": 68.1,
+      "pf": 1.42,
+      "oos_pf": 1.45,
+      "rr": "1:5.0 (60%@+0.65R + 40%@+5.0R)",
+      "monthly_avg": 13.2
+    },
+    "Vortex Squeeze Pure 4h (v8.0)": {
+      "wr_pct": 69.6,
+      "pf": 1.58,
+      "oos_pf": 1.45,
+      "rr": "1:5.0 (60%@+0.65R + 40%@+5.0R)",
+      "monthly_avg": 3.4
+    }
+  },
+  "coin_strategy_ledger": {},
   "lessons": [],
   "total_reviewed": 0
 }
