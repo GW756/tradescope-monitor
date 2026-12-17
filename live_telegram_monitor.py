@@ -937,9 +937,9 @@ def load_or_init_state():
         "five_day_review_date": day5_iso,
         "two_month_end_date": end2m_iso,
         "target_trades": 20,
-        "start_balance_usd": 100.0,
-        "equity_usd": 100.0,
-        "risk_pct": 1.0,
+        "start_balance_usd": 300.0,
+        "equity_usd": 300.0,
+        "risk_pct": 2.5,
         "max_leverage_cap": 1000,
         "seen_signal_keys": [],
         "open_trades": [],
@@ -1013,12 +1013,24 @@ def check_loss_lockout(state):
                 weekly_pnl += float(t.get("pnl_usd", 0.0))
         except Exception:
             pass
-    eq = max(1.0, float(state.get("equity_usd", 100.0)))
-    if (daily_pnl / eq * 100.0) <= -3.0:
-        return True, f"Daily Max Loss (-3.0%) reached (${daily_pnl:+.2f})"
-    if (weekly_pnl / eq * 100.0) <= -6.0:
-        return True, f"Weekly Max Loss (-6.0%) reached (${weekly_pnl:+.2f})"
+    eq = max(1.0, float(state.get("equity_usd", 300.0)))
+    base_risk = max(1.0, float(state.get("risk_pct", 2.5)))
+    daily_cap = -3.0 * base_risk
+    weekly_cap = -6.0 * base_risk
+    if (daily_pnl / eq * 100.0) <= daily_cap:
+        return True, f"Daily Max Loss ({daily_cap:.1f}% / -3R) reached (${daily_pnl:+.2f})"
+    if (weekly_pnl / eq * 100.0) <= weekly_cap:
+        return True, f"Weekly Max Loss ({weekly_cap:.1f}% / -6R) reached (${weekly_pnl:+.2f})"
     return False, None
+
+
+def _summarize_pure_4r_shadow(trades):
+    """Compare same signals on Pure 1:4 (no early partial) after 0.20% (0.10%+0.10%) brokerage."""
+    done = [t for t in trades if t.get("pure_4r_r") is not None]
+    wins = sum(1 for t in done if t.get("pure_4r_r", 0) > 0)
+    r_tot = sum(float(t.get("pure_4r_r", 0.0)) for t in done)
+    usd_tot = sum(float(t.get("pure_4r_pnl_20bps", 0.0)) for t in done)
+    return len(done), wins, r_tot, usd_tot
 
 
 def _summarize_trades_by_strategy(trades):
@@ -1055,6 +1067,9 @@ def generate_daily_eod_report(state, target_date=None):
         strat_lines = ["• No trades closed on this UTC day (capital protected in chop)."]
         winner_line = "🏆 *Winning Strategy:* `None closed today (Wait/Filter Mode)`"
 
+    sh_n, sh_w, sh_r, sh_usd = _summarize_pure_4r_shadow(closed_day)
+    sh_line = f"\n• Shadow Pure 1:4 (`0.20%` Fee): `{sh_w}/{sh_n}` wins (`{sh_r:+.2f}R` / `${sh_usd:+.2f}`)" if sh_n else ""
+
     state["last_eod_report_date"] = time.strftime("%Y-%m-%d", time.gmtime())
     return (
         f"📅 *END-OF-DAY TRADE SCORECARD* (`{target_date} UTC`)\n"
@@ -1063,6 +1078,7 @@ def generate_daily_eod_report(state, target_date=None):
         f"• Day P&L: `{net_r:+.2f}R` (`${net_usd:+.2f}`) | Wallet: `${state['equity_usd']:.2f}`\n"
         f"{winner_line}\n"
         + "\n".join(strat_lines)
+        + sh_line
     )
 
 
@@ -1101,6 +1117,9 @@ def generate_weekly_report(state):
         strat_lines = ["• No closed trades in this 7-day window yet."]
         winner_line = "🥇 *Top Strategy (7D):* `Pending first closed setup`"
 
+    sh_n, sh_w, sh_r, sh_usd = _summarize_pure_4r_shadow(closed_wk)
+    sh_line = f"\n• Shadow Pure 1:4 (`0.20%` Fee, 7D): `{sh_w}/{sh_n}` wins (`{sh_r:+.2f}R` / `${sh_usd:+.2f}`)" if sh_n else ""
+
     state["last_weekly_report_date"] = end_iso
     return (
         f"📊 *WEEKLY PERFORMANCE REPORT* (`{start_iso}` → `{end_iso}`)\n"
@@ -1109,6 +1128,7 @@ def generate_weekly_report(state):
         f"• Profit Factor: `{pf_wk:.2f}` | Net: `{net_r:+.2f}R` (`${net_usd:+.2f}`) | Wallet: `${state['equity_usd']:.2f}`\n"
         f"{winner_line}\n"
         + "\n".join(strat_lines)
+        + sh_line
     )
 
 
@@ -1173,6 +1193,18 @@ def run_once():
                     continue
                 t["last_bar_ms"] = bar[0]
                 _, o, hi, lo, cl, _ = bar
+                if t.get("pure_4r_status", "OPEN") == "OPEN":
+                    p4_tp = (t["entry"] + 4.0 * t["risk"]) if t["side"] == "LONG" else (t["entry"] - 4.0 * t["risk"])
+                    if t["side"] == "LONG":
+                        if lo <= t["sl"]:
+                            t["pure_4r_status"], t["pure_4r_raw"] = "LOSS", -1.0
+                        elif hi >= p4_tp:
+                            t["pure_4r_status"], t["pure_4r_raw"] = "WIN", 4.0
+                    else:
+                        if hi >= t["sl"]:
+                            t["pure_4r_status"], t["pure_4r_raw"] = "LOSS", -1.0
+                        elif lo <= p4_tp:
+                            t["pure_4r_status"], t["pure_4r_raw"] = "WIN", 4.0
                 bar_atr = cur_ind["atr14"][b_idx] if cur_ind["atr14"][b_idx] is not None else t["risk"] * 0.5
                 if t["side"] == "LONG":
                     t["peak"] = max(t["peak"], hi)
@@ -1225,6 +1257,10 @@ def run_once():
                 t["pnl_usd"] = pnl_usd
                 t["equity_after"] = state["equity_usd"]
                 t["closed_iso"] = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
+                if t.get("pure_4r_raw") is not None:
+                    fee_20bps_r = 0.0020 / max(1e-5, t["risk"] / t["entry"])
+                    t["pure_4r_r"] = float(t["pure_4r_raw"]) - fee_20bps_r
+                    t["pure_4r_pnl_20bps"] = t["risk_usd"] * t["pure_4r_r"]
                 state["closed_trades"].append(t)
                 record_trade_lesson(t)
                 tg_notes.append((f"🏁 *Closed {closed_status}* {sym} {t['tf']} {t['side']} | {r_mult:+.2f}R (${pnl_usd:+.2f}) -> Wallet `${state['equity_usd']:.2f}`", None))
@@ -1264,8 +1300,9 @@ def run_once():
                     same_side_open = sum(1 for ot in state["open_trades"] if ot["side"] == sig["side"])
                     if same_side_open >= dyn_same_side_cap:
                         continue
-                    unprotected_heat_pct = sum(float(ot.get("risk_pct_used", state.get("risk_pct", 1.0))) for ot in state["open_trades"] if not ot.get("t1_hit"))
-                    if unprotected_heat_pct >= 5.0:
+                    max_heat_pct = max(5.0, float(state.get("risk_pct", 2.5)) * 3.0)
+                    unprotected_heat_pct = sum(float(ot.get("risk_pct_used", state.get("risk_pct", 2.5))) for ot in state["open_trades"] if not ot.get("t1_hit"))
+                    if unprotected_heat_pct >= max_heat_pct:
                         continue
                     key = f"{sym}:{tf}:{sig['time_ms']}:{sig['side']}"
                     if key not in state["seen_signal_keys"]:
