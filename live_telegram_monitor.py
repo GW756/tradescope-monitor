@@ -992,6 +992,97 @@ def check_loss_lockout(state):
     return False, None
 
 
+def _summarize_trades_by_strategy(trades):
+    by_strat = {}
+    for t in trades:
+        s = t.get("strategy", "AlphaPulse 3TF Reload (v7.0 Prop)")
+        rec = by_strat.setdefault(s, {"n": 0, "wins": 0, "r": 0.0, "pnl": 0.0})
+        rec["n"] += 1
+        if t.get("r_mult", 0) > 0.05:
+            rec["wins"] += 1
+        rec["r"] += float(t.get("r_mult", 0.0))
+        rec["pnl"] += float(t.get("pnl_usd", 0.0))
+    return by_strat
+
+
+def generate_daily_eod_report(state, target_date=None):
+    """End-of-Day Telegram notification: trades taken, winning trades, and winning strategy."""
+    if target_date is None:
+        target_date = time.strftime("%Y-%m-%d", time.gmtime(time.time() - 86400))
+    opened_day = [t for t in state.get("open_trades", []) + state.get("closed_trades", []) if str(t.get("time_iso", "")).startswith(target_date)]
+    closed_day = [t for t in state.get("closed_trades", []) if str(t.get("closed_iso", "")).startswith(target_date)]
+    wins_day = sum(1 for t in closed_day if t.get("r_mult", 0) > 0.05)
+    losses_day = sum(1 for t in closed_day if t.get("r_mult", 0) < 0)
+    wr_day = (wins_day / len(closed_day) * 100.0) if closed_day else 0.0
+    net_r = sum(float(t.get("r_mult", 0.0)) for t in closed_day)
+    net_usd = sum(float(t.get("pnl_usd", 0.0)) for t in closed_day)
+
+    by_strat = _summarize_trades_by_strategy(closed_day)
+    if by_strat:
+        best_strat, best_stats = max(by_strat.items(), key=lambda kv: (kv[1]["r"], kv[1]["wins"]))
+        strat_lines = [f"• `{k}`: {v['wins']}/{v['n']} wins (`{v['r']:+.2f}R` / `${v['pnl']:+.2f}`)" for k, v in by_strat.items()]
+        winner_line = f"🏆 *Winning Strategy:* `{best_strat}` (`{best_stats['wins']}/{best_stats['n']}` wins, `{best_stats['r']:+.2f}R`)"
+    else:
+        strat_lines = ["• No trades closed on this UTC day (capital protected in chop)."]
+        winner_line = "🏆 *Winning Strategy:* `None closed today (Wait/Filter Mode)`"
+
+    state["last_eod_report_date"] = time.strftime("%Y-%m-%d", time.gmtime())
+    return (
+        f"📅 *END-OF-DAY TRADE SCORECARD* (`{target_date} UTC`)\n"
+        f"• Trades Taken Today: `{len(opened_day)}` | Closed Today: `{len(closed_day)}` | Open Now: `{len(state.get('open_trades', []))}`\n"
+        f"• Winning Trades: `{wins_day}` | Losses: `{losses_day}` | Day Win Rate: `{wr_day:.1f}%`\n"
+        f"• Day P&L: `{net_r:+.2f}R` (`${net_usd:+.2f}`) | Wallet: `${state['equity_usd']:.2f}`\n"
+        f"{winner_line}\n"
+        + "\n".join(strat_lines)
+    )
+
+
+def generate_weekly_report(state):
+    """Weekly Telegram report: last 7 days trades taken, winning trades, PF, and winning strategy."""
+    now_s = time.time()
+    week_ago_s = now_s - 7 * 86400
+    start_iso = time.strftime("%Y-%m-%d", time.gmtime(week_ago_s))
+    end_iso = time.strftime("%Y-%m-%d", time.gmtime(now_s))
+
+    opened_wk = [t for t in state.get("open_trades", []) + state.get("closed_trades", []) if (t.get("time_ms", 0) / 1000.0) >= week_ago_s]
+    closed_wk = []
+    for t in state.get("closed_trades", []):
+        try:
+            c_ts = time.mktime(time.strptime(str(t.get("closed_iso", "")).replace(" UTC", ""), "%Y-%m-%d %H:%M"))
+            if c_ts >= week_ago_s:
+                closed_wk.append(t)
+        except Exception:
+            pass
+
+    wins_wk = sum(1 for t in closed_wk if t.get("r_mult", 0) > 0.05)
+    losses_wk = sum(1 for t in closed_wk if t.get("r_mult", 0) < 0)
+    wr_wk = (wins_wk / len(closed_wk) * 100.0) if closed_wk else 0.0
+    gw = sum(t["r_mult"] for t in closed_wk if t["r_mult"] > 0)
+    gl = sum(-t["r_mult"] for t in closed_wk if t["r_mult"] < 0)
+    pf_wk = (gw / gl) if gl > 1e-9 else (99.9 if gw > 0 else 0.0)
+    net_r = sum(float(t.get("r_mult", 0.0)) for t in closed_wk)
+    net_usd = sum(float(t.get("pnl_usd", 0.0)) for t in closed_wk)
+
+    by_strat = _summarize_trades_by_strategy(closed_wk)
+    if by_strat:
+        best_strat, best_stats = max(by_strat.items(), key=lambda kv: (kv[1]["r"], kv[1]["wins"]))
+        strat_lines = [f"• `{k}`: {v['wins']}/{v['n']} wins (`{v['r']:+.2f}R` / `${v['pnl']:+.2f}`)" for k, v in by_strat.items()]
+        winner_line = f"🥇 *Top Strategy (7D):* `{best_strat}` (`{best_stats['wins']}/{best_stats['n']}` wins, `{best_stats['r']:+.2f}R`)"
+    else:
+        strat_lines = ["• No closed trades in this 7-day window yet."]
+        winner_line = "🥇 *Top Strategy (7D):* `Pending first closed setup`"
+
+    state["last_weekly_report_date"] = end_iso
+    return (
+        f"📊 *WEEKLY PERFORMANCE REPORT* (`{start_iso}` → `{end_iso}`)\n"
+        f"• Total Trades Taken (7D): `{len(opened_wk)}` | Closed: `{len(closed_wk)}` | Open: `{len(state.get('open_trades', []))}`\n"
+        f"• Winning Trades: `{wins_wk}` | Losses: `{losses_wk}` | Win Rate: `{wr_wk:.1f}%`\n"
+        f"• Profit Factor: `{pf_wk:.2f}` | Net: `{net_r:+.2f}R` (`${net_usd:+.2f}`) | Wallet: `${state['equity_usd']:.2f}`\n"
+        f"{winner_line}\n"
+        + "\n".join(strat_lines)
+    )
+
+
 def run_once():
     state = load_or_init_state()
     tok, cid = load_tg_creds()
@@ -1118,8 +1209,6 @@ def run_once():
                     sig = eval_vortex_squeeze_elite(bars, ind, h4_bars, h4_ind, tf, idx=idx)
                     if sig and diag is None:
                         diag = sig.get("diag", {})
-                if not sig and sym in ALPHAPULSE_COINS and tf == "4h":
-                    sig = eval_meansnap_range(bars, ind, h4_bars, h4_ind, tf, idx=idx)
 
                 if sig:
                     strat_name = sig.get("strategy", "AlphaPulse 3TF Reload (v7.0 Prop)")
@@ -1172,11 +1261,28 @@ def run_once():
             if latest_diag is not None and sym in ALPHAPULSE_COINS:
                 state["last_scan"][f"{sym} {tf}"] = latest_diag
 
-    # Auto-run Daily AI Brain Briefing & Self-Audit once per UTC day
+    # Auto-run End-of-Day Scorecard + Daily AI Brain once per UTC day rollover
     today_iso = time.strftime("%Y-%m-%d", time.gmtime())
+    if state.get("last_eod_report_date") != today_iso:
+        tg_notes.append((generate_daily_eod_report(state), None))
     if state.get("last_audit_date") != today_iso:
         audit_msg = generate_self_audit(state, send_tg=False)
         tg_notes.append((audit_msg, None))
+
+    # Auto-run Weekly Report every 7 days
+    last_wk = state.get("last_weekly_report_date")
+    run_weekly = False
+    if not last_wk:
+        run_weekly = True
+    else:
+        try:
+            wk_epoch = int(time.mktime(time.strptime(last_wk, "%Y-%m-%d")))
+            if (time.time() - wk_epoch) >= 7 * 86400:
+                run_weekly = True
+        except Exception:
+            run_weekly = True
+    if run_weekly:
+        tg_notes.append((generate_weekly_report(state), None))
 
     for note, kbd in tg_notes:
         ok, info = send_telegram(tok, cid, note, reply_markup=kbd)
@@ -1222,6 +1328,8 @@ if __name__ == "__main__":
     p.add_argument("--once", action="store_true", help="Run a single live check and exit")
     p.add_argument("--test-telegram", action="store_true", help="Send a Telegram connection test message and exit")
     p.add_argument("--self-audit", action="store_true", help="Run AI Self-Audit on performance & bottlenecks and send to Telegram")
+    p.add_argument("--daily-eod", action="store_true", help="Send End-of-Day Scorecard to Telegram and exit")
+    p.add_argument("--weekly-report", action="store_true", help="Send Weekly Performance Report to Telegram and exit")
     p.add_argument("--loop", action="store_true", help="Poll continuously on interval")
     p.add_argument("--interval", type=int, default=180, help="Seconds between live checks (default 180s)")
     args = p.parse_args()
@@ -1232,6 +1340,20 @@ if __name__ == "__main__":
         msg = generate_self_audit(st, send_tg=True)
         write_outputs(st)
         print(msg)
+    elif args.daily_eod:
+        st = load_or_init_state()
+        tok, cid = load_tg_creds()
+        msg = generate_daily_eod_report(st, target_date=time.strftime("%Y-%m-%d", time.gmtime()))
+        ok, info = send_telegram(tok, cid, msg)
+        print(f"[EOD TG {'SENT' if ok else 'SKIP'}] {info}\n{msg}")
+        write_outputs(st)
+    elif args.weekly_report:
+        st = load_or_init_state()
+        tok, cid = load_tg_creds()
+        msg = generate_weekly_report(st)
+        ok, info = send_telegram(tok, cid, msg)
+        print(f"[WEEKLY TG {'SENT' if ok else 'SKIP'}] {info}\n{msg}")
+        write_outputs(st)
     elif args.loop:
         while True:
             try:
