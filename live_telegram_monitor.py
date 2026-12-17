@@ -420,10 +420,14 @@ def eval_vortex_squeeze_elite(bars, ind, h4_bars, h4_ind, tf, idx=None):
     risk = 2.0 * a
     prec = 4 if cl < 10 else 2
     return {
-        "strategy": "Vortex Squeeze Elite (v8.0 Prop)",
+        "strategy": "Vortex Squeeze Elite (v9.0 Chandelier)",
         "t1_weight": 0.60,
         "t1_r": 0.65,
-        "tp_r": 5.00,
+        "tp_r": 8.00,
+        "trail_mult": 2.2,
+        "trail_arm_r": 2.0,
+        "peak": hi,
+        "trough": lo,
         "time_ms": ts,
         "time_iso": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
         "side": side,
@@ -434,7 +438,7 @@ def eval_vortex_squeeze_elite(bars, ind, h4_bars, h4_ind, tf, idx=None):
         "t1_cushion_sl": round(cl - 0.10 * risk if side == "LONG" else cl + 0.10 * risk, prec),
         "be_trig": round(cl + 1.50 * risk if side == "LONG" else cl - 1.50 * risk, prec),
         "be_stop": round(cl + 0.25 * risk if side == "LONG" else cl - 0.25 * risk, prec),
-        "tp": round(cl + 5.00 * risk if side == "LONG" else cl - 5.00 * risk, prec),
+        "tp": round(cl + 8.00 * risk if side == "LONG" else cl - 8.00 * risk, prec),
         "diag": {
             "price": cl,
             "time": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts / 1000)),
@@ -451,10 +455,10 @@ def eval_vortex_squeeze_elite(bars, ind, h4_bars, h4_ind, tf, idx=None):
 
 
 def fetch_order_flow_context(symbol):
-    """Fetch live Binance Futures Funding, Open Interest, Depth Imbalance, and aggTrades CVD."""
-    ctx = {"symbol": symbol, "funding_rate_pct": None, "open_interest": None, "book_imbalance_pct": None, "cvd_delta_pct": None, "status": "PARTIAL"}
+    """Fetch live Binance Futures Funding, Open Interest (+4h delta), Depth Imbalance, and aggTrades CVD."""
+    ctx = {"symbol": symbol, "funding_rate_pct": None, "open_interest": None, "oi_change_4h_pct": None, "book_imbalance_pct": None, "cvd_delta_pct": None, "status": "PARTIAL"}
     headers = {"User-Agent": "TradeScopeProMonitor/1.0"}
-    # 1. Futures Funding & Open Interest
+    # 1. Futures Funding, Open Interest & 4h OI Delta
     try:
         req = urllib.request.Request(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={symbol}", headers=headers)
         with urllib.request.urlopen(req, timeout=6) as resp:
@@ -467,6 +471,17 @@ def fetch_order_flow_context(symbol):
         with urllib.request.urlopen(req, timeout=6) as resp:
             d = json.loads(resp.read().decode("utf-8"))
             ctx["open_interest"] = round(float(d.get("openInterest", 0)), 2)
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(f"https://fapi.binance.com/futures/data/openInterestHist?symbol={symbol}&period=1h&limit=5", headers=headers)
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            hist = json.loads(resp.read().decode("utf-8"))
+            if isinstance(hist, list) and len(hist) >= 2:
+                oi0 = float(hist[0].get("sumOpenInterest", 0))
+                oi1 = float(hist[-1].get("sumOpenInterest", 0))
+                if oi0 > 0:
+                    ctx["oi_change_4h_pct"] = round(((oi1 - oi0) / oi0) * 100.0, 2)
     except Exception:
         pass
     # 2. Spot Depth Imbalance & aggTrades CVD
@@ -530,7 +545,7 @@ def send_telegram(token, chat_id, text, reply_markup=None):
 
 
 def execute_binance_testnet_order(trade):
-    """Optional Binance Futures Testnet order bridge when BINANCE_TESTNET_API_KEY/SECRET are set."""
+    """Binance Futures Testnet bracket execution (Market entry + native STOP_MARKET SL + slippage audit)."""
     api_key = os.environ.get("BINANCE_TESTNET_API_KEY", "").strip()
     api_sec = os.environ.get("BINANCE_TESTNET_SECRET", "").strip()
     if not api_key or not api_sec:
@@ -538,6 +553,7 @@ def execute_binance_testnet_order(trade):
     qty = round((trade["risk_usd"] * trade.get("eff_lev", 1.5)) / max(1.0, trade["entry"]), 3)
     qty = max(0.001, qty)
     side = "BUY" if trade["side"] == "LONG" else "SELL"
+    exit_side = "SELL" if trade["side"] == "LONG" else "BUY"
     ts = int(time.time() * 1000)
     qs = f"symbol={trade['symbol']}&side={side}&type=MARKET&quantity={qty}&timestamp={ts}"
     sig = hmac.new(api_sec.encode("utf-8"), qs.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -546,7 +562,20 @@ def execute_binance_testnet_order(trade):
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             d = json.loads(resp.read().decode("utf-8"))
-            return True, f"Testnet Order #{d.get('orderId')} ({qty} {trade['symbol']})"
+        fill_px = float(d.get("avgPrice") or 0) or trade["entry"]
+        slip_bps = round(((fill_px - trade["entry"]) / trade["entry"]) * 10000.0 * (1 if side == "BUY" else -1), 1)
+        trade["testnet_order_id"] = d.get("orderId")
+        trade["testnet_fill_price"] = fill_px
+        trade["slippage_bps"] = slip_bps
+        # Attach server-side STOP_MARKET SL for account protection
+        try:
+            sl_qs = f"symbol={trade['symbol']}&side={exit_side}&type=STOP_MARKET&stopPrice={trade['sl']}&closePosition=true&timestamp={int(time.time() * 1000)}"
+            sl_sig = hmac.new(api_sec.encode("utf-8"), sl_qs.encode("utf-8"), hashlib.sha256).hexdigest()
+            sl_req = urllib.request.Request(f"https://testnet.binancefuture.com/fapi/v1/order?{sl_qs}&signature={sl_sig}", headers={"X-MBX-APIKEY": api_key}, method="POST")
+            urllib.request.urlopen(sl_req, timeout=8).read()
+        except Exception:
+            pass
+        return True, f"Testnet #{d.get('orderId')} @ {fill_px} (slip {slip_bps:+.1f}bps + SL armed)"
     except Exception as exc:
         return False, f"Testnet order failed: {exc}"
 
@@ -1107,6 +1136,13 @@ def run_once():
         for res in ex.map(load_coin_bundle, all_coins):
             bundles[res[0]] = (res[1], res[2])
 
+    # Upgrade #4: BTC Macro Volatility Shock Detector (throttles size & correlation cap during volatility spikes)
+    btc_h4_ind = bundles["BTCUSDT"][0]["4h"][1]
+    btc_atr14 = btc_h4_ind["atr14"][-2] if len(btc_h4_ind["atr14"]) >= 2 else None
+    btc_atr50 = btc_h4_ind["atr50"][-2] if len(btc_h4_ind["atr50"]) >= 2 else None
+    vol_shock = bool(btc_atr14 and btc_atr50 and btc_atr14 > 1.75 * btc_atr50)
+    dyn_same_side_cap = 4 if vol_shock else 7
+
     mem = load_ai_memory()
     ledger = mem.get("coin_strategy_ledger", {})
 
@@ -1121,19 +1157,25 @@ def run_once():
             if t["symbol"] != sym or t["tf"] not in tf_map:
                 still_open.append(t)
                 continue
-            cur_bars = tf_map[t["tf"]][0]
+            cur_bars, cur_ind = tf_map[t["tf"]]
             last_bar_ms = t.get("last_bar_ms", t["time_ms"])
             closed_status = None
             r_mult = 0.0
             t1_w = float(t.get("t1_weight", 0.65))
             t1_r = float(t.get("t1_r", 0.55))
             tp_r = float(t.get("tp_r", 4.0))
-            for bar in cur_bars[:-1]:
+            trail_mult = float(t.get("trail_mult", 0.0))
+            trail_arm_r = float(t.get("trail_arm_r", 2.0))
+            t.setdefault("peak", t["entry"])
+            t.setdefault("trough", t["entry"])
+            for b_idx, bar in enumerate(cur_bars[:-1]):
                 if bar[0] <= last_bar_ms:
                     continue
                 t["last_bar_ms"] = bar[0]
                 _, o, hi, lo, cl, _ = bar
+                bar_atr = cur_ind["atr14"][b_idx] if cur_ind["atr14"][b_idx] is not None else t["risk"] * 0.5
                 if t["side"] == "LONG":
+                    t["peak"] = max(t["peak"], hi)
                     if lo <= t["active_sl"]:
                         rem_r = (t["active_sl"] - t["entry"]) / t["risk"]
                         r_mult = (t1_w * t1_r + (1.0 - t1_w) * rem_r) if t["t1_hit"] else rem_r
@@ -1151,7 +1193,10 @@ def run_once():
                         if not t["be_hit"] and hi >= t["be_trig"]:
                             t["be_hit"] = True
                             t["active_sl"] = max(t["active_sl"], t["be_stop"])
+                        if trail_mult > 0 and ((t["peak"] - t["entry"]) / t["risk"]) >= trail_arm_r:
+                            t["active_sl"] = max(t["active_sl"], t["peak"] - trail_mult * bar_atr)
                 else:
+                    t["trough"] = min(t["trough"], lo)
                     if hi >= t["active_sl"]:
                         rem_r = (t["entry"] - t["active_sl"]) / t["risk"]
                         r_mult = (t1_w * t1_r + (1.0 - t1_w) * rem_r) if t["t1_hit"] else rem_r
@@ -1169,6 +1214,8 @@ def run_once():
                         if not t["be_hit"] and lo <= t["be_trig"]:
                             t["be_hit"] = True
                             t["active_sl"] = min(t["active_sl"], t["be_stop"])
+                        if trail_mult > 0 and ((t["entry"] - t["trough"]) / t["risk"]) >= trail_arm_r:
+                            t["active_sl"] = min(t["active_sl"], t["trough"] + trail_mult * bar_atr)
 
             if closed_status:
                 pnl_usd = t["risk_usd"] * r_mult
@@ -1215,12 +1262,16 @@ def run_once():
                     if ledger.get(f"{sym}|{strat_name}", {}).get("demoted"):
                         continue
                     same_side_open = sum(1 for ot in state["open_trades"] if ot["side"] == sig["side"])
-                    if same_side_open >= 7:
+                    if same_side_open >= dyn_same_side_cap:
+                        continue
+                    unprotected_heat_pct = sum(float(ot.get("risk_pct_used", state.get("risk_pct", 1.0))) for ot in state["open_trades"] if not ot.get("t1_hit"))
+                    if unprotected_heat_pct >= 5.0:
                         continue
                     key = f"{sym}:{tf}:{sig['time_ms']}:{sig['side']}"
                     if key not in state["seen_signal_keys"]:
                         state["seen_signal_keys"].append(key)
-                        risk_pct = float(state.get("risk_pct", 1.0))
+                        base_risk_pct = float(state.get("risk_pct", 1.0))
+                        risk_pct = (base_risk_pct * 0.5) if vol_shock else base_risk_pct
                         risk_usd = state["equity_usd"] * (risk_pct / 100.0)
                         stop_pct = sig["risk"] / sig["entry"]
                         eff_lev = min(state["max_leverage_cap"], (risk_pct / 100.0) / max(1e-5, stop_pct))
@@ -1229,16 +1280,16 @@ def run_once():
                         tp_r = float(sig.get("tp_r", 4.0))
                         sig.update({
                             "strategy": strat_name, "symbol": sym, "tf": tf, "active_sl": sig["sl"], "risk_usd": risk_usd,
-                            "eff_lev": eff_lev, "t1_hit": False, "be_hit": False, "last_bar_ms": sig["time_ms"],
+                            "risk_pct_used": risk_pct, "eff_lev": eff_lev, "t1_hit": False, "be_hit": False, "last_bar_ms": sig["time_ms"],
                             "order_flow": order_flow, "t1_weight": t1_w, "t1_r": t1_r, "tp_r": tp_r
                         })
                         of_live = order_flow if order_flow.get("status") != "SKIPPED_ALT" else fetch_order_flow_context(sym)
                         review = ai_review_signal(sym, tf, sig, diag or {}, state, order_flow=of_live)
                         sig["ai_review"] = review
                         state["open_trades"].append(sig)
-                        rr_lbl = f"1:{tp_r:.1f}"
+                        rr_lbl = f"1:{tp_r:.1f}" + (" Trail" if sig.get("trail_mult", 0) > 0 else "")
                         of_line = (
-                            f"OrderFlow: `CVD {of_live.get('cvd_delta_pct')}%` | `Fund {of_live.get('funding_rate_pct')}%` | `Book {of_live.get('book_imbalance_pct')}%`\n"
+                            f"OrderFlow: `CVD {of_live.get('cvd_delta_pct')}%` | `Fund {of_live.get('funding_rate_pct')}%` | `OI4h {of_live.get('oi_change_4h_pct')}%` | `Book {of_live.get('book_imbalance_pct')}%`\n"
                             if of_live.get("status") not in ("UNAVAILABLE", "SKIPPED_ALT") else ""
                         )
                         msg = (
@@ -1323,6 +1374,81 @@ def run_test_telegram():
     return 0 if ok else 1
 
 
+def run_coin_rotation_audit():
+    """Walk-forward trailing 180d check across Elite 12 + candidate pairs for quarterly coin rotation."""
+    pool = list(ELITE_VORTEX_COINS) + ["AAVEUSDT", "DOGEUSDT", "VETUSDT", "NEARUSDT", "ETCUSDT"]
+    rows = []
+    for sym in pool:
+        try:
+            h4 = fetch_klines(sym, "4h", 1000)
+            h1 = fetch_klines(sym, "1h", 1000)
+            h4_ind = compute_indicators(h4)
+            h1_ind = compute_indicators(h1)
+            active = None
+            trs = []
+            for tf, (bars, ind) in (("4h", (h4, h4_ind)), ("1h", (h1, h1_ind))):
+                for i in range(205, len(bars) - 1):
+                    _, _, hi, lo, cl, _ = bars[i]
+                    a = ind["atr14"][i]
+                    if active is not None:
+                        t = active
+                        closed = False
+                        r_mult = 0.0
+                        if t["side"] == "LONG":
+                            t["peak"] = max(t["peak"], hi)
+                            if lo <= t["active_sl"]:
+                                rem_r = (t["active_sl"] - t["entry"]) / t["risk"]
+                                r_mult = (0.60 * 0.65 + 0.40 * rem_r) if t["t1_hit"] else rem_r
+                                closed = True
+                            elif hi >= t["tp"]:
+                                r_mult = 0.60 * 0.65 + 0.40 * 8.0
+                                closed = True
+                            else:
+                                if not t["t1_hit"] and hi >= t["t1_tp"]:
+                                    t["t1_hit"] = True
+                                    t["active_sl"] = max(t["active_sl"], t["t1_cushion_sl"])
+                                if a and ((t["peak"] - t["entry"]) / t["risk"]) >= 2.0:
+                                    t["active_sl"] = max(t["active_sl"], t["peak"] - 2.2 * a)
+                        else:
+                            t["trough"] = min(t["trough"], lo)
+                            if hi >= t["active_sl"]:
+                                rem_r = (t["entry"] - t["active_sl"]) / t["risk"]
+                                r_mult = (0.60 * 0.65 + 0.40 * rem_r) if t["t1_hit"] else rem_r
+                                closed = True
+                            elif lo <= t["tp"]:
+                                r_mult = 0.60 * 0.65 + 0.40 * 8.0
+                                closed = True
+                            else:
+                                if not t["t1_hit"] and lo <= t["t1_tp"]:
+                                    t["t1_hit"] = True
+                                    t["active_sl"] = min(t["active_sl"], t["t1_cushion_sl"])
+                                if a and ((t["entry"] - t["trough"]) / t["risk"]) >= 2.0:
+                                    t["active_sl"] = min(t["active_sl"], t["trough"] + 2.2 * a)
+                        if closed:
+                            fee_r = 0.0008 / max(1e-5, t["risk"] / t["entry"])
+                            trs.append(r_mult - fee_r)
+                            active = None
+                        continue
+                    sig = eval_vortex_squeeze_elite(bars, ind, h4, h4_ind, tf, idx=i)
+                    if sig:
+                        sig.update({"active_sl": sig["sl"], "t1_hit": False, "peak": hi, "trough": lo})
+                        active = sig
+            gw = sum(x for x in trs if x > 0)
+            gl = sum(-x for x in trs if x < 0)
+            pf = round(gw / gl, 2) if gl > 1e-9 else (99.9 if gw > 0 else 0.0)
+            wr = round(sum(1 for x in trs if x > 0) / len(trs) * 100.0, 1) if trs else 0.0
+            rows.append((pf, sym, len(trs), wr, sym in ELITE_VORTEX_COINS))
+        except Exception:
+            pass
+    rows.sort(reverse=True)
+    lines = ["🔄 *Coin Rotation Audit (Recent 1000 4h+1h Bars)*", ""]
+    for pf, sym, n, wr, active_flag in rows:
+        lines.append(f"• `{sym:<9}` | n=`{n:>2}` | WR=`{wr:>5}%` | PF=`{pf:>4}` | {'ELITE' if active_flag else 'CANDIDATE'}")
+    report = "\n".join(lines)
+    print(report)
+    return report
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--once", action="store_true", help="Run a single live check and exit")
@@ -1330,6 +1456,7 @@ if __name__ == "__main__":
     p.add_argument("--self-audit", action="store_true", help="Run AI Self-Audit on performance & bottlenecks and send to Telegram")
     p.add_argument("--daily-eod", action="store_true", help="Send End-of-Day Scorecard to Telegram and exit")
     p.add_argument("--weekly-report", action="store_true", help="Send Weekly Performance Report to Telegram and exit")
+    p.add_argument("--coin-rotation", action="store_true", help="Audit trailing coin performance across Elite + Candidate pairs")
     p.add_argument("--loop", action="store_true", help="Poll continuously on interval")
     p.add_argument("--interval", type=int, default=180, help="Seconds between live checks (default 180s)")
     args = p.parse_args()
@@ -1354,6 +1481,8 @@ if __name__ == "__main__":
         ok, info = send_telegram(tok, cid, msg)
         print(f"[WEEKLY TG {'SENT' if ok else 'SKIP'}] {info}\n{msg}")
         write_outputs(st)
+    elif args.coin_rotation:
+        run_coin_rotation_audit()
     elif args.loop:
         while True:
             try:

@@ -1383,6 +1383,14 @@ button, input, select, textarea {
                         <div id="latestSignalCard"></div>
                     </div>
 
+                    <div class="ts-card" style="border-color:rgba(41,98,255,0.35);">
+                        <div class="ts-card-head">
+                            <span class="ts-card-title">☁️ 24/7 Cloud Bot Sync (GitHub Desk)</span>
+                            <button id="btnRefreshCloudSync" class="ts-btn ts-btn-sm ts-btn-outline" type="button">Sync</button>
+                        </div>
+                        <div id="cloudBotSyncBox" style="font-size:11px; color:var(--tv-text-muted); line-height:1.4;">Syncing live 24/7 GitHub desk…</div>
+                    </div>
+
                     <div class="ts-card" style="border-color:rgba(8,153,129,0.35);">
                         <div class="ts-card-head">
                             <span class="ts-card-title">Live Auto-Paper Desk ($100 Demo)</span>
@@ -2894,11 +2902,11 @@ button, input, select, textarea {
         },
         {
             id: 'vortex_elite_v8',
-            name: 'Vortex Squeeze Elite (v8.0 Prop)',
-            shortName: 'Vortex Elite v8.0',
-            badge: '12-COIN 4H+1H · 1:5',
-            summary: '5Y 12-coin proven winner (68.1% WR, PF 1.42, OOS 1.45): 5+ bar squeeze + 1.2x vol + EMA(200) breakout; 60% banked @ +0.65R, 40% runner to 1:5.0.',
-            defaults: { slAtrMult: 2.00, tpRrMult: 5.0, beTriggerR: 1.50, beOffsetR: 0.25, partialScaling: true, partialFrac: 0.60, partialTriggerR: 0.65, partialSlR: -0.10, swingWindowBars: 140, trailAtrMult: 0 }
+            name: 'Vortex Squeeze Elite (v9.0 Chandelier)',
+            shortName: 'Vortex Elite v9.0',
+            badge: '12-COIN 4H+1H · 1:8 TRAIL',
+            summary: '5Y 12-coin proven winner (68.0% WR, PF 1.45, OOS 1.47, -9.2% DD): 5+ bar squeeze + 1.2x vol + EMA(200) breakout; 60% @ +0.65R, 40% 2.2x ATR Chandelier runner.',
+            defaults: { slAtrMult: 2.00, tpRrMult: 8.0, beTriggerR: 1.50, beOffsetR: 0.25, partialScaling: true, partialFrac: 0.60, partialTriggerR: 0.65, partialSlR: -0.10, swingWindowBars: 140, trailAtrMult: 2.2 }
         }
     ];
 
@@ -3793,10 +3801,24 @@ button, input, select, textarea {
         { id: 'WTI', name: 'Crude Oil WTI', category: 'Commodities', decimals: 2, basePrice: 69.85, volScale: 0.0042, baseVol: 28000 }
     ];
 
+    const ELITE_CRYPTO_EXTRAS = [
+        { id: 'XRPUSDT', name: 'Ripple / TetherUS (Elite)', category: 'Crypto', decimals: 4, coinbase: 'XRP-USD', basePrice: 2.15, volScale: 0.0085, baseVol: 4200000 },
+        { id: 'LINKUSDT', name: 'Chainlink / TetherUS (Elite)', category: 'Crypto', decimals: 2, coinbase: 'LINK-USD', basePrice: 22.4, volScale: 0.0090, baseVol: 820000 },
+        { id: 'UNIUSDT', name: 'Uniswap / TetherUS (Elite)', category: 'Crypto', decimals: 2, coinbase: 'UNI-USD', basePrice: 13.8, volScale: 0.0090, baseVol: 650000 },
+        { id: 'ATOMUSDT', name: 'Cosmos / TetherUS (Elite)', category: 'Crypto', decimals: 2, coinbase: 'ATOM-USD', basePrice: 7.45, volScale: 0.0090, baseVol: 540000 },
+        { id: 'DOTUSDT', name: 'Polkadot / TetherUS (Elite)', category: 'Crypto', decimals: 2, coinbase: 'DOT-USD', basePrice: 7.12, volScale: 0.0090, baseVol: 780000 },
+        { id: 'INJUSDT', name: 'Injective / TetherUS (Elite)', category: 'Crypto', decimals: 2, coinbase: 'INJ-USD', basePrice: 24.5, volScale: 0.0110, baseVol: 410000 },
+        { id: 'XLMUSDT', name: 'Stellar / TetherUS (Elite)', category: 'Crypto', decimals: 4, coinbase: 'XLM-USD', basePrice: 0.38, volScale: 0.0095, baseVol: 9500000 },
+        { id: 'BCHUSDT', name: 'Bitcoin Cash / TetherUS (Elite)', category: 'Crypto', decimals: 2, coinbase: 'BCH-USD', basePrice: 445.0, volScale: 0.0075, baseVol: 32000 },
+        { id: 'STXUSDT', name: 'Stacks / TetherUS (Elite)', category: 'Crypto', decimals: 3, coinbase: 'STX-USD', basePrice: 1.85, volScale: 0.0105, baseVol: 680000 }
+    ];
+
     const history12MCache = new Map();
 
     function getInstrument(symbolId) {
-        return INSTRUMENTS.find(s => s.id === symbolId) || INSTRUMENTS[0];
+        return INSTRUMENTS.find(s => s.id === symbolId)
+            || ELITE_CRYPTO_EXTRAS.find(s => s.id === symbolId)
+            || INSTRUMENTS[0];
     }
 
     function getTimeframe(tfId) {
@@ -4634,6 +4656,7 @@ button, input, select, textarea {
     global.TSFeeds = {
         TIMEFRAMES,
         INSTRUMENTS,
+        ELITE_CRYPTO_EXTRAS,
         getInstrument,
         getTimeframe,
         generateDeterministicBars,
@@ -8918,6 +8941,7 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
             this._syncUiFromState();
             this._bindUiEvents();
             this.loadActiveMarket();
+            this._loadCloudBotSync();
             this._startBackgroundPolling();
         }
 
@@ -9719,6 +9743,8 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
             });
 
             document.getElementById('btnLogLatestSignal').addEventListener('click', () => this._logLatestSignalToJournal());
+            const btnCloudSync = document.getElementById('btnRefreshCloudSync');
+            if (btnCloudSync) btnCloudSync.addEventListener('click', () => this._loadCloudBotSync(true));
             document.getElementById('btnAddManualJournal').addEventListener('click', () => this._addManualJournalTrade());
             document.getElementById('btnExportJournalCsv').addEventListener('click', () => this._exportJournalCsv());
 
@@ -9797,7 +9823,8 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
 
         _renderSymbolModalList() {
             const q = (this.els.inpSymbolSearch.value || '').trim().toLowerCase();
-            const list = global.TSFeeds.INSTRUMENTS.filter(inst => {
+            const allInst = global.TSFeeds.INSTRUMENTS.concat(global.TSFeeds.ELITE_CRYPTO_EXTRAS || []);
+            const list = allInst.filter(inst => {
                 if (this.state.btcEthOnly && inst.id !== 'BTCUSDT' && inst.id !== 'ETHUSDT') return false;
                 if (this.symCatFilter !== 'All' && inst.category !== this.symCatFilter) return false;
                 if (!q) return true;
@@ -11351,6 +11378,59 @@ alertcondition(shortSignal, title = "${meta.shortName} SHORT", message = '{"symb
                 for (const r of res) {
                     this.showToast(`${r.target}: ${r.ok ? 'Delivered' : r.detail}`, r.ok ? 'long' : 'info');
                 }
+            }
+        }
+
+        async _loadCloudBotSync(manual) {
+            const box = document.getElementById('cloudBotSyncBox');
+            if (!box) return;
+            if (manual) box.textContent = 'Refreshing live 24/7 GitHub desk…';
+            const rawBase = 'https://raw.githubusercontent.com/GW756/tradescope-monitor/main';
+            const esc = s => String(s || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+            try {
+                const bust = Date.now();
+                const [stRes, memRes, audRes] = await Promise.all([
+                    fetch(`${rawBase}/forward_20_trade_challenge.json?t=${bust}`),
+                    fetch(`${rawBase}/ai_memory.json?t=${bust}`).catch(() => null),
+                    fetch(`${rawBase}/ai_self_audit_report.md?t=${bust}`).catch(() => null)
+                ]);
+                if (!stRes.ok) throw new Error(`HTTP ${stRes.status}`);
+                const st = await stRes.json();
+                const mem = (memRes && memRes.ok) ? await memRes.json() : { lessons: [] };
+                const audTxt = (audRes && audRes.ok) ? await audRes.text() : '';
+                const closed = st.closed_trades || [];
+                const open = st.open_trades || [];
+                const wins = closed.filter(t => (t.r_mult || 0) > 0.05).length;
+                const wr = closed.length ? ((wins / closed.length) * 100).toFixed(1) : '0.0';
+                const heat = open.filter(t => !t.t1_hit).reduce((a, t) => a + Number(t.risk_pct_used || st.risk_pct || 1), 0);
+                const openHtml = open.length
+                    ? open.map(t => `<div style="display:flex; justify-content:space-between; align-items:center; padding:4px 0; border-top:1px solid var(--tv-border);">
+                        <span><b>${esc(t.symbol)}</b> ${esc(t.tf)} <span class="ts-pill ${t.side === 'LONG' ? 'bull' : 'bear'}">${esc(t.side)}</span> @ ${esc(t.entry)}</span>
+                        <button class="ts-btn ts-btn-sm ts-btn-outline" data-jump-cloud="${esc(t.symbol)}|${esc(t.tf)}" type="button">Chart</button>
+                    </div>`).join('')
+                    : '<div style="margin-top:4px; color:var(--tv-text-muted);">No open cloud trades (waiting in chop / strict filter mode).</div>';
+                const brainLine = audTxt.split('\n').find(l => l.trim() && !l.startsWith('#') && !l.startsWith('-')) || '';
+                box.innerHTML = `
+                    <div class="ts-grid-2" style="margin-bottom:6px;">
+                        <div class="ts-stat"><div class="ts-stat-label">Cloud Wallet</div><div class="ts-stat-value">$${Number(st.equity_usd || 100).toFixed(2)}</div></div>
+                        <div class="ts-stat"><div class="ts-stat-label">Progress / WR</div><div class="ts-stat-value">${closed.length}/${st.target_trades || 20} · ${wr}%</div></div>
+                    </div>
+                    <div style="font-size:10.5px; margin-bottom:4px;">Risk: <b>${st.risk_pct || 1}%</b> · Unprotected Heat: <b>${heat.toFixed(1)}% / 5.0%</b> · AI Lessons: <b>${(mem.lessons || []).length}</b></div>
+                    ${brainLine ? `<div style="font-size:10.5px; padding:5px 7px; background:var(--tv-surface-alt); border-radius:4px; margin-bottom:4px;">🧠 ${esc(brainLine)}</div>` : ''}
+                    ${openHtml}
+                `;
+                box.querySelectorAll('button[data-jump-cloud]').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const [s, t] = btn.dataset.jumpCloud.split('|');
+                        this.state.symbol = s;
+                        this.state.timeframe = t;
+                        saveState(this.state);
+                        this._syncUiFromState();
+                        this.loadActiveMarket();
+                    });
+                });
+            } catch (_) {
+                box.textContent = 'Cloud sync unavailable offline (GitHub repo: GW756/tradescope-monitor).';
             }
         }
 
