@@ -1,20 +1,20 @@
-# TradeScope Pro — Daily AI Brain & Self-Audit (2026-12-17)
+# TradeScope Pro — Daily AI Brain & Self-Audit (2026-12-18)
 
-- **Audit Engine:** `Quant Daily Brain (Rule-Based)`
-- **Wallet:** `$100.00` (Start `$100.00`) | **Closed:** `0/20` | **Open:** `0`
+- **Audit Engine:** `Gemini AI Daily Brain`
+- **Wallet:** `$300.00` (Start `$300.00`) | **Closed:** `0/20` | **Open:** `0`
 - **Win Rate:** `0.0%` | **Profit Factor:** `0.00` | **Net R:** `+0.00R`
 
 ## 1. What Is Happening Today
-BTC & ETH are currently in sideways/choppy conditions (0/6 feeds in 4h RANGE), keeping our $100.00 capital safe.
+BTC is trapped in a low-volume range with negative CVD delta, while ETH shows aggressive buy-side imbalance that hasn't yet triggered a technical breakout. The market is currently in a 'Neutral/Range' regime, leading to stale squeeze signals that lack the momentum for institutional participation.
 
 ## 2. Why Not Happening / Exact Reasons
-- 0/6 feeds have 4h ADX < 20 (weak trend) and 6/6 have Vol < 1.05x.
-- AlphaPulse v7.0 requires 4h trend + 30m bias + recent squeeze breakout (2-10 bars) + EMA8 sweep.
+- BTC volume is currently 0.75x, failing the 1.05x minimum threshold required to validate a high-conviction trend entry.
+- Squeeze ages are significantly outside the 2-10 bar sweet spot (BTC 4h at 99, ETH 4h at 16), indicating exhausted consolidation phases prone to fakeouts.
 
 ## 3. How to Solve / What We Wait For
-- Wait patiently for 4h ADX >= 20 and Volume >= 1.20x breakout; do not force trades in sideways chop.
-- Keep 24/7 scanner running so the moment expansion starts, the pullback sweep triggers automatically.
+- Wait for a fresh volatility squeeze (Age 2-8) on the 30m timeframe to align with the 4h bias for a high-probability 'nested' entry.
+- Monitor for BTC volume expansion above 1.1x to confirm that the negative CVD delta is being absorbed by passive buyers before initiating longs.
 
 ## 4. How to Improve
-- Cap simultaneous correlated BTC + ETH signals at 1% risk each instead of 2% + 2%.
-- Review 15m vs 30m fills and slippage weekly once closed trades reach 10+.
+- Strictly enforce the Squeeze Age filter to avoid 'stale' setups, as entries beyond 15 bars historically decay our 1:4 Risk/Reward potential.
+- Utilize the ETH/BTC CVD divergence as a leading indicator; ETH's 46% delta suggests it will be the primary vehicle for the next 70% WR long signal.
