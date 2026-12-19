@@ -37,16 +37,16 @@
       "vol_x": 0.6
     },
     "BTCUSDT 15m": {
-      "price": 47116.32,
-      "time": "2026-12-19 23:15 UTC",
+      "price": 47123.23,
+      "time": "2026-12-19 23:30 UTC",
       "regime": "4h NEUTRAL/RANGE",
       "h4_adx": 19.9,
       "m30_bias": "BULL",
-      "sq_age": 24,
+      "sq_age": 25,
       "sq_side": "SHORT",
-      "rsi": 51.4,
-      "adx": 14.7,
-      "vol_x": 1.1
+      "rsi": 51.8,
+      "adx": 13.7,
+      "vol_x": 0.92
     },
     "ETHUSDT 4h": {
       "price": 1543.99,
@@ -73,16 +73,16 @@
       "vol_x": 1.05
     },
     "ETHUSDT 15m": {
-      "price": 1563.58,
-      "time": "2026-12-19 23:15 UTC",
+      "price": 1565.64,
+      "time": "2026-12-19 23:30 UTC",
       "regime": "4h BULL",
       "h4_adx": 28.8,
       "m30_bias": "BULL",
-      "sq_age": 24,
+      "sq_age": 25,
       "sq_side": "SHORT",
-      "rsi": 59.9,
-      "adx": 17.6,
-      "vol_x": 1.39
+      "rsi": 62.1,
+      "adx": 16.8,
+      "vol_x": 0.62
     }
   },
   "last_audit_date": "2026-12-19",
