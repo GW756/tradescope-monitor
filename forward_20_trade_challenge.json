@@ -25,28 +25,28 @@
       "vol_x": 1.27
     },
     "BTCUSDT 30m": {
-      "price": 46934.93,
-      "time": "2026-12-19 03:30 UTC",
-      "regime": "4h NEUTRAL/RANGE",
-      "h4_adx": 18.7,
-      "m30_bias": "BULL",
-      "sq_age": 202,
-      "sq_side": "SHORT",
-      "rsi": 71.0,
-      "adx": 37.7,
-      "vol_x": 0.73
-    },
-    "BTCUSDT 15m": {
-      "price": 47023.01,
+      "price": 46981.42,
       "time": "2026-12-19 04:00 UTC",
       "regime": "4h NEUTRAL/RANGE",
       "h4_adx": 18.7,
       "m30_bias": "BULL",
-      "sq_age": 10,
+      "sq_age": 203,
+      "sq_side": "SHORT",
+      "rsi": 71.6,
+      "adx": 38.5,
+      "vol_x": 0.65
+    },
+    "BTCUSDT 15m": {
+      "price": 46935.26,
+      "time": "2026-12-19 04:30 UTC",
+      "regime": "4h NEUTRAL/RANGE",
+      "h4_adx": 18.7,
+      "m30_bias": "BULL",
+      "sq_age": 12,
       "sq_side": "LONG",
-      "rsi": 67.7,
-      "adx": 46.0,
-      "vol_x": 0.58
+      "rsi": 64.0,
+      "adx": 46.4,
+      "vol_x": 0.47
     },
     "ETHUSDT 4h": {
       "price": 1558.38,
@@ -61,28 +61,28 @@
       "vol_x": 1.48
     },
     "ETHUSDT 30m": {
-      "price": 1558.38,
-      "time": "2026-12-19 03:30 UTC",
-      "regime": "4h BULL",
-      "h4_adx": 24.3,
-      "m30_bias": "BULL",
-      "sq_age": 230,
-      "sq_side": "SHORT",
-      "rsi": 73.3,
-      "adx": 51.8,
-      "vol_x": 0.72
-    },
-    "ETHUSDT 15m": {
-      "price": 1559.57,
+      "price": 1556.85,
       "time": "2026-12-19 04:00 UTC",
       "regime": "4h BULL",
       "h4_adx": 24.3,
       "m30_bias": "BULL",
-      "sq_age": 69,
+      "sq_age": 231,
+      "sq_side": "SHORT",
+      "rsi": 72.1,
+      "adx": 52.2,
+      "vol_x": 0.52
+    },
+    "ETHUSDT 15m": {
+      "price": 1556.43,
+      "time": "2026-12-19 04:30 UTC",
+      "regime": "4h BULL",
+      "h4_adx": 24.3,
+      "m30_bias": "BULL",
+      "sq_age": 71,
       "sq_side": "LONG",
-      "rsi": 64.4,
-      "adx": 51.2,
-      "vol_x": 0.51
+      "rsi": 61.3,
+      "adx": 50.8,
+      "vol_x": 0.31
     }
   },
   "last_audit_date": "2026-12-19",
