@@ -10,11 +10,11 @@
 
 | Market | Price | 4h Macro Regime | 30m Bias | RSI(14) | ADX(14) | Vol Ratio | Squeeze Reload Window |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| BTCUSDT 15m | `$47,001.16` | 4h NEUTRAL/RANGE (ADX 19.2) | BULL | 52.9 | 41.2 | 0.84x | LONG (bar +31) |
-| BTCUSDT 30m | `$47,001.16` | 4h NEUTRAL/RANGE (ADX 19.2) | BULL | 62.8 | 40.1 | 0.71x | SHORT (bar +213) |
+| BTCUSDT 15m | `$47,073.59` | 4h NEUTRAL/RANGE (ADX 19.2) | BULL | 56.2 | 37.7 | 0.64x | LONG (bar +33) |
+| BTCUSDT 30m | `$47,073.59` | 4h NEUTRAL/RANGE (ADX 19.2) | BULL | 64.5 | 39.2 | 0.39x | SHORT (bar +214) |
 | BTCUSDT 4h | `$47,245.06` | 4h NEUTRAL/RANGE (ADX 19.2) | BULL | 62.0 | 19.2 | 0.49x | LONG (bar +107) |
-| ETHUSDT 15m | `$1,567.65` | 4h NEUTRAL/RANGE (ADX 25.8) | BULL | 54.8 | 46.7 | 0.56x | LONG (bar +90) |
-| ETHUSDT 30m | `$1,567.65` | 4h NEUTRAL/RANGE (ADX 25.8) | BULL | 66.9 | 52.1 | 0.46x | SHORT (bar +241) |
+| ETHUSDT 15m | `$1,568.14` | 4h NEUTRAL/RANGE (ADX 25.8) | BULL | 55.2 | 43.2 | 0.34x | LONG (bar +92) |
+| ETHUSDT 30m | `$1,568.14` | 4h NEUTRAL/RANGE (ADX 25.8) | BULL | 67.2 | 51.1 | 0.27x | SHORT (bar +242) |
 | ETHUSDT 4h | `$1,575.89` | 4h NEUTRAL/RANGE (ADX 25.8) | BULL | 70.5 | 25.8 | 0.89x | SHORT (bar +24) |
 
 ## Closed Trade Journal
