@@ -25,28 +25,28 @@
       "vol_x": 0.94
     },
     "BTCUSDT 30m": {
-      "price": 50199.41,
-      "time": "2026-12-27 18:30 UTC",
-      "regime": "4h BULL",
-      "h4_adx": 41.3,
-      "m30_bias": "BULL",
-      "sq_age": 21,
-      "sq_side": "LONG",
-      "rsi": 66.2,
-      "adx": 29.4,
-      "vol_x": 0.51
-    },
-    "BTCUSDT 15m": {
-      "price": 50161.54,
+      "price": 50235.21,
       "time": "2026-12-27 19:00 UTC",
       "regime": "4h BULL",
       "h4_adx": 41.3,
       "m30_bias": "BULL",
       "sq_age": 22,
+      "sq_side": "LONG",
+      "rsi": 67.2,
+      "adx": 30.5,
+      "vol_x": 0.46
+    },
+    "BTCUSDT 15m": {
+      "price": 50178.62,
+      "time": "2026-12-27 19:30 UTC",
+      "regime": "4h BULL",
+      "h4_adx": 41.3,
+      "m30_bias": "BULL",
+      "sq_age": 24,
       "sq_side": "SHORT",
-      "rsi": 60.9,
-      "adx": 31.5,
-      "vol_x": 0.37
+      "rsi": 60.1,
+      "adx": 33.1,
+      "vol_x": 1.03
     },
     "ETHUSDT 4h": {
       "price": 1599.32,
@@ -61,28 +61,28 @@
       "vol_x": 0.93
     },
     "ETHUSDT 30m": {
-      "price": 1607.83,
-      "time": "2026-12-27 18:30 UTC",
-      "regime": "4h BULL",
-      "h4_adx": 29.6,
-      "m30_bias": "BULL",
-      "sq_age": 22,
-      "sq_side": "LONG",
-      "rsi": 63.5,
-      "adx": 21.8,
-      "vol_x": 0.74
-    },
-    "ETHUSDT 15m": {
-      "price": 1608.6,
+      "price": 1610.15,
       "time": "2026-12-27 19:00 UTC",
       "regime": "4h BULL",
       "h4_adx": 29.6,
       "m30_bias": "BULL",
-      "sq_age": 46,
+      "sq_age": 23,
       "sq_side": "LONG",
-      "rsi": 64.3,
-      "adx": 24.2,
-      "vol_x": 0.52
+      "rsi": 65.2,
+      "adx": 22.9,
+      "vol_x": 0.58
+    },
+    "ETHUSDT 15m": {
+      "price": 1608.27,
+      "time": "2026-12-27 19:30 UTC",
+      "regime": "4h BULL",
+      "h4_adx": 29.6,
+      "m30_bias": "BULL",
+      "sq_age": 48,
+      "sq_side": "LONG",
+      "rsi": 62.2,
+      "adx": 26.6,
+      "vol_x": 1.47
     }
   },
   "last_audit_date": "2026-12-27",
