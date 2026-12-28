@@ -20,7 +20,7 @@
       "trail_mult": 2.2,
       "trail_arm_r": 2.0,
       "peak": 0.941,
-      "trough": 0.907,
+      "trough": 0.906,
       "time_ms": 1798401600000,
       "time_iso": "2026-12-27 20:00 UTC",
       "side": "SHORT",
@@ -52,7 +52,7 @@
       "eff_lev": 1.825049309926482,
       "t1_hit": true,
       "be_hit": true,
-      "last_bar_ms": 1798434000000,
+      "last_bar_ms": 1798437600000,
       "order_flow": {
         "symbol": "ATOMUSDT",
         "status": "SKIPPED_ALT"
@@ -94,28 +94,28 @@
       "vol_x": 1.22
     },
     "BTCUSDT 30m": {
-      "price": 48414.09,
-      "time": "2026-12-28 05:30 UTC",
+      "price": 47934.38,
+      "time": "2026-12-28 07:00 UTC",
       "regime": "4h BULL",
       "h4_adx": 37.1,
       "m30_bias": "BULL",
-      "sq_age": 18,
+      "sq_age": 21,
       "sq_side": "SHORT",
-      "rsi": 27.2,
-      "adx": 31.4,
-      "vol_x": 0.46
+      "rsi": 19.6,
+      "adx": 34.8,
+      "vol_x": 2.22
     },
     "BTCUSDT 15m": {
-      "price": 48414.09,
-      "time": "2026-12-28 05:45 UTC",
+      "price": 47934.38,
+      "time": "2026-12-28 07:15 UTC",
       "regime": "4h BULL",
       "h4_adx": 37.1,
       "m30_bias": "BEAR",
-      "sq_age": 65,
+      "sq_age": 71,
       "sq_side": "SHORT",
-      "rsi": 32.7,
-      "adx": 41.2,
-      "vol_x": 0.45
+      "rsi": 25.0,
+      "adx": 45.6,
+      "vol_x": 2.21
     },
     "ETHUSDT 4h": {
       "price": 1564.82,
@@ -130,28 +130,28 @@
       "vol_x": 1.12
     },
     "ETHUSDT 30m": {
-      "price": 1557.19,
-      "time": "2026-12-28 05:30 UTC",
+      "price": 1532.76,
+      "time": "2026-12-28 07:00 UTC",
       "regime": "4h BULL",
       "h4_adx": 26.6,
       "m30_bias": "BULL",
-      "sq_age": 18,
+      "sq_age": 21,
       "sq_side": "SHORT",
-      "rsi": 31.7,
-      "adx": 23.1,
-      "vol_x": 0.55
+      "rsi": 20.1,
+      "adx": 27.2,
+      "vol_x": 2.95
     },
     "ETHUSDT 15m": {
-      "price": 1557.19,
-      "time": "2026-12-28 05:45 UTC",
+      "price": 1532.76,
+      "time": "2026-12-28 07:15 UTC",
       "regime": "4h BULL",
       "h4_adx": 26.6,
       "m30_bias": "BEAR",
-      "sq_age": 89,
+      "sq_age": 95,
       "sq_side": "LONG",
-      "rsi": 34.5,
-      "adx": 33.1,
-      "vol_x": 0.32
+      "rsi": 19.9,
+      "adx": 42.8,
+      "vol_x": 2.68
     }
   },
   "last_audit_date": "2026-12-28",
