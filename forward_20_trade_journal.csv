@@ -1,1 +1,2 @@
 trade_no,opened_utc,closed_utc,symbol,tf,side,entry,sl,t1_tp,tp_4r,status,r_multiple,pnl_usd,equity_after
+1,2026-12-27 20:00 UTC,2026-12-29 05:00 UTC,ATOMUSDT,1h,SHORT,0.931,0.9438,0.9227,0.829,WIN,1.05,7.86,307.86

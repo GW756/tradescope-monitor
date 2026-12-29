@@ -22,7 +22,25 @@
       "monthly_avg": 3.4
     }
   },
-  "coin_strategy_ledger": {},
-  "lessons": [],
-  "total_reviewed": 0
+  "coin_strategy_ledger": {
+    "ATOMUSDT|Vortex Squeeze Elite (v9.0 Chandelier)": {
+      "n": 1,
+      "w": 1,
+      "gw": 1.048042971351017,
+      "gl": 0.0,
+      "pf": 99.9,
+      "demoted": false
+    }
+  },
+  "lessons": [
+    {
+      "date": "2026-12-29",
+      "symbol": "ATOMUSDT",
+      "tf": "1h",
+      "side": "SHORT",
+      "r_mult": 1.05,
+      "lesson": "Securing partial profits at T1 on 1h squeeze setups guarantees positive R-returns and reduces trade risk."
+    }
+  ],
+  "total_reviewed": 1
 }
