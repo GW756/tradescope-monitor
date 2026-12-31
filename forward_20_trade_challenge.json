@@ -99,28 +99,28 @@
       "vol_x": 1.41
     },
     "BTCUSDT 30m": {
-      "price": 49239.61,
-      "time": "2026-12-31 16:00 UTC",
+      "price": 49249.92,
+      "time": "2026-12-31 17:00 UTC",
       "regime": "4h BULL",
       "h4_adx": 22.4,
       "m30_bias": "BULL",
-      "sq_age": 183,
+      "sq_age": 185,
       "sq_side": "SHORT",
-      "rsi": 26.8,
-      "adx": 31.2,
-      "vol_x": 1.92
+      "rsi": 28.4,
+      "adx": 35.1,
+      "vol_x": 1.18
     },
     "BTCUSDT 15m": {
-      "price": 49204.68,
-      "time": "2026-12-31 16:30 UTC",
+      "price": 49249.92,
+      "time": "2026-12-31 17:15 UTC",
       "regime": "4h BULL",
       "h4_adx": 22.4,
       "m30_bias": "BEAR",
-      "sq_age": 2,
+      "sq_age": 5,
       "sq_side": "SHORT",
-      "rsi": 20.1,
-      "adx": 30.7,
-      "vol_x": 1.18
+      "rsi": 24.9,
+      "adx": 38.0,
+      "vol_x": 1.09
     },
     "ETHUSDT 4h": {
       "price": 1609.61,
@@ -135,28 +135,28 @@
       "vol_x": 1.12
     },
     "ETHUSDT 30m": {
-      "price": 1587.42,
-      "time": "2026-12-31 16:00 UTC",
+      "price": 1585.45,
+      "time": "2026-12-31 17:00 UTC",
       "regime": "4h BULL",
       "h4_adx": 20.3,
       "m30_bias": "BULL",
-      "sq_age": 45,
+      "sq_age": 47,
       "sq_side": "SHORT",
-      "rsi": 28.9,
-      "adx": 29.6,
-      "vol_x": 2.97
+      "rsi": 28.3,
+      "adx": 32.6,
+      "vol_x": 1.99
     },
     "ETHUSDT 15m": {
-      "price": 1586.32,
-      "time": "2026-12-31 16:30 UTC",
+      "price": 1585.45,
+      "time": "2026-12-31 17:15 UTC",
       "regime": "4h BULL",
       "h4_adx": 20.3,
       "m30_bias": "BEAR",
-      "sq_age": 1,
+      "sq_age": 4,
       "sq_side": "SHORT",
-      "rsi": 20.7,
-      "adx": 24.9,
-      "vol_x": 1.77
+      "rsi": 23.4,
+      "adx": 32.5,
+      "vol_x": 1.32
     }
   },
   "last_audit_date": "2026-12-31",
