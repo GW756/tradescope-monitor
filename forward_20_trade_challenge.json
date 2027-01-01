@@ -99,28 +99,28 @@
       "vol_x": 0.41
     },
     "BTCUSDT 30m": {
-      "price": 49503.3,
-      "time": "2027-01-01 13:00 UTC",
+      "price": 49535.0,
+      "time": "2027-01-01 13:30 UTC",
       "regime": "4h NEUTRAL/RANGE",
       "h4_adx": 16.4,
       "m30_bias": "BULL",
-      "sq_age": 225,
+      "sq_age": 226,
       "sq_side": "SHORT",
-      "rsi": 52.5,
-      "adx": 17.4,
-      "vol_x": 1.12
+      "rsi": 54.0,
+      "adx": 16.3,
+      "vol_x": 0.89
     },
     "BTCUSDT 15m": {
-      "price": 49503.3,
-      "time": "2027-01-01 13:15 UTC",
+      "price": 49406.56,
+      "time": "2027-01-01 14:00 UTC",
       "regime": "4h NEUTRAL/RANGE",
       "h4_adx": 16.4,
       "m30_bias": "MIXED",
-      "sq_age": 85,
+      "sq_age": 88,
       "sq_side": "SHORT",
-      "rsi": 53.6,
-      "adx": 21.6,
-      "vol_x": 1.17
+      "rsi": 46.3,
+      "adx": 18.9,
+      "vol_x": 1.09
     },
     "ETHUSDT 4h": {
       "price": 1614.0,
@@ -135,28 +135,28 @@
       "vol_x": 0.62
     },
     "ETHUSDT 30m": {
-      "price": 1623.92,
-      "time": "2027-01-01 13:00 UTC",
+      "price": 1621.93,
+      "time": "2027-01-01 13:30 UTC",
+      "regime": "4h NEUTRAL/RANGE",
+      "h4_adx": 16.1,
+      "m30_bias": "BULL",
+      "sq_age": 88,
+      "sq_side": "SHORT",
+      "rsi": 65.0,
+      "adx": 21.4,
+      "vol_x": 0.79
+    },
+    "ETHUSDT 15m": {
+      "price": 1617.84,
+      "time": "2027-01-01 14:00 UTC",
       "regime": "4h NEUTRAL/RANGE",
       "h4_adx": 16.1,
       "m30_bias": "BULL",
       "sq_age": 87,
       "sq_side": "SHORT",
-      "rsi": 67.8,
-      "adx": 20.5,
-      "vol_x": 1.59
-    },
-    "ETHUSDT 15m": {
-      "price": 1623.92,
-      "time": "2027-01-01 13:15 UTC",
-      "regime": "4h NEUTRAL/RANGE",
-      "h4_adx": 16.1,
-      "m30_bias": "BULL",
-      "sq_age": 84,
-      "sq_side": "SHORT",
-      "rsi": 70.2,
-      "adx": 34.2,
-      "vol_x": 1.98
+      "rsi": 57.0,
+      "adx": 32.7,
+      "vol_x": 0.83
     }
   },
   "last_audit_date": "2027-01-01",
