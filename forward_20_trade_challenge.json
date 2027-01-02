@@ -99,28 +99,28 @@
       "vol_x": 0.93
     },
     "BTCUSDT 30m": {
-      "price": 46915.07,
-      "time": "2027-01-02 08:00 UTC",
-      "regime": "4h NEUTRAL/RANGE",
-      "h4_adx": 20.3,
-      "m30_bias": "BULL",
-      "sq_age": 263,
-      "sq_side": "SHORT",
-      "rsi": 34.8,
-      "adx": 58.3,
-      "vol_x": 0.73
-    },
-    "BTCUSDT 15m": {
-      "price": 46855.0,
+      "price": 46950.5,
       "time": "2027-01-02 08:30 UTC",
       "regime": "4h NEUTRAL/RANGE",
       "h4_adx": 20.3,
-      "m30_bias": "BEAR",
-      "sq_age": 162,
+      "m30_bias": "BULL",
+      "sq_age": 264,
       "sq_side": "SHORT",
-      "rsi": 39.5,
-      "adx": 49.3,
-      "vol_x": 0.33
+      "rsi": 36.1,
+      "adx": 58.5,
+      "vol_x": 0.28
+    },
+    "BTCUSDT 15m": {
+      "price": 47003.61,
+      "time": "2027-01-02 09:00 UTC",
+      "regime": "4h NEUTRAL/RANGE",
+      "h4_adx": 20.3,
+      "m30_bias": "BEAR",
+      "sq_age": 164,
+      "sq_side": "SHORT",
+      "rsi": 47.6,
+      "adx": 46.3,
+      "vol_x": 0.39
     },
     "ETHUSDT 4h": {
       "price": 1522.62,
@@ -135,28 +135,28 @@
       "vol_x": 0.96
     },
     "ETHUSDT 30m": {
-      "price": 1524.13,
-      "time": "2027-01-02 08:00 UTC",
-      "regime": "4h NEUTRAL/RANGE",
-      "h4_adx": 17.7,
-      "m30_bias": "BULL",
-      "sq_age": 125,
-      "sq_side": "SHORT",
-      "rsi": 30.0,
-      "adx": 51.7,
-      "vol_x": 0.63
-    },
-    "ETHUSDT 15m": {
-      "price": 1522.22,
+      "price": 1523.83,
       "time": "2027-01-02 08:30 UTC",
       "regime": "4h NEUTRAL/RANGE",
       "h4_adx": 17.7,
-      "m30_bias": "BEAR",
-      "sq_age": 161,
+      "m30_bias": "BULL",
+      "sq_age": 126,
       "sq_side": "SHORT",
-      "rsi": 35.4,
-      "adx": 52.7,
-      "vol_x": 0.33
+      "rsi": 29.8,
+      "adx": 52.6,
+      "vol_x": 0.31
+    },
+    "ETHUSDT 15m": {
+      "price": 1526.53,
+      "time": "2027-01-02 09:00 UTC",
+      "regime": "4h NEUTRAL/RANGE",
+      "h4_adx": 17.7,
+      "m30_bias": "BEAR",
+      "sq_age": 163,
+      "sq_side": "SHORT",
+      "rsi": 42.2,
+      "adx": 51.0,
+      "vol_x": 0.52
     }
   },
   "last_audit_date": "2027-01-02",
